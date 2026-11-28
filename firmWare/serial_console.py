@@ -17,6 +17,6 @@ async def serial_console(motor):
 
 
 async def angle_reporter(motor, interval_s=1):
-    async def send(angle):
+    async def send(angle):  #angle is a function in stepper.py
         print("angle: %.1f" % angle)
     await watch_angle(motor, send, interval_s)

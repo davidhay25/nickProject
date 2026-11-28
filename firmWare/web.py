@@ -121,6 +121,7 @@ async def _ws_service(motor):
     # second. Leaving the sockets with asyncio instead means its poller checks
     # them continuously (~0.6 ms of lwIP per socket per check), which delays the
     # step-timer callbacks enough to drop steps.
+    # DH - may not be an issue with pico PIO - but it works as is..
     last_push = ticks_ms()
     was_moving = False
     while True:
