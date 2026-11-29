@@ -4,11 +4,16 @@ import network
 from mqtt_as import MQTTClient, config as mqtt_config
 import config
 import credentials
+import device_name
 from commands import handle
 from stepper import watch_angle
 
 # MQTT topic leaf -> console command it maps to.
 TOPIC_COMMANDS = {"speed": "speed", "direction": "dir", "goto": "goto"}
+
+
+def _ip():
+    return network.WLAN(network.STA_IF).ifconfig()[0]
 
 
 def _make_client():
@@ -18,6 +23,7 @@ def _make_client():
     mqtt_config["port"] = config.MQTT_PORT
     mqtt_config["user"] = credentials.MQTT_USER
     mqtt_config["password"] = credentials.MQTT_PASSWORD
+    mqtt_config["client_id"] = config.DEVICE_NAME  # unique per device on the broker
     mqtt_config["queue_len"] = 1  # use the async-iterator message interface
     mqtt_config["poll_ms"] = config.MQTT_POLL_MS
     client = MQTTClient(mqtt_config)
@@ -32,19 +38,28 @@ async def _subscribe_on_up(client):
     while True:
         await client.up.wait()
         client.up.clear()
-        for leaf in TOPIC_COMMANDS:
-            await client.subscribe("%s/%s" % (config.MQTT_TOPIC_PREFIX, leaf), 1)
-        print("mqtt: connected, subscribed to %s/{%s}" % (
-            config.MQTT_TOPIC_PREFIX, ",".join(TOPIC_COMMANDS)))
+        for leaf in list(TOPIC_COMMANDS) + ["rename"]:
+            await client.subscribe("%s/%s" % (config.MQTT_BASE_TOPIC, leaf), 1)
+        print("mqtt: %s (%s) connected, subscribed to %s/{%s,rename}" % (
+            config.DEVICE_NAME, _ip(), config.MQTT_BASE_TOPIC, ",".join(TOPIC_COMMANDS)))
 
 
 async def _handle_messages(client, motor):
-    prefix = config.MQTT_TOPIC_PREFIX + "/"
+    prefix = config.MQTT_BASE_TOPIC + "/"
     async for topic, msg, retained in client.queue:
         topic = topic.decode()
         if not topic.startswith(prefix):
             continue
         leaf = topic[len(prefix):]
+        if leaf == "rename":
+            # Ignore retained copies, or the board would rename itself on every boot.
+            if retained:
+                continue
+            new = msg.decode().strip()
+            err = await device_name.apply_rename(new)
+            if err:
+                print("mqtt rename %r ignored: %s" % (new, err))
+            continue
         cmd = TOPIC_COMMANDS.get(leaf)
         if cmd is None:
             continue
@@ -54,7 +69,7 @@ async def _handle_messages(client, motor):
 
 
 async def _publish_angle(client, motor):
-    topic = config.MQTT_TOPIC_PREFIX + "/angle"
+    topic = config.MQTT_BASE_TOPIC + "/angle"
 
     async def send(angle):
         # Skip while the link is down rather than queue up stale readings.
@@ -67,13 +82,15 @@ async def _publish_angle(client, motor):
 async def _publish_status(client, motor, interval_s=1):
     # Publish the settings (from any transport: serial, web or MQTT) when they change.
     # Only compares a few fields locally each second; the network is used only on a change.
-    topic = config.MQTT_TOPIC_PREFIX + "/status"
+    topic = config.MQTT_BASE_TOPIC + "/status"
     last = None
     while True:
         st = motor.status()
-        key = (st["running"], st["speed"], st["direction"], st["goto"])
+        ip = _ip()
+        key = (st["running"], st["speed"], st["direction"], st["goto"], ip)
         if key != last and client.isconnected():
             await client.publish(topic, json.dumps({
+                "name": config.DEVICE_NAME, "ip": ip,
                 "running": st["running"], "speed": st["speed"],
                 "direction": st["direction"], "goto": st["goto"],
                 "angle": st["angle"]}), retain=True, qos=0)
@@ -81,8 +98,19 @@ async def _publish_status(client, motor, interval_s=1):
         await asyncio.sleep(interval_s)
 
 
+def _clear_retained_hook(client):
+    async def clear():
+        # Empty retained payloads remove the old name's messages from the broker.
+        if client.isconnected():
+            for leaf in ("status", "angle"):
+                await client.publish("%s/%s" % (config.MQTT_BASE_TOPIC, leaf), "", retain=True, qos=0)
+
+    return clear
+
+
 async def mqtt_bridge(motor):
     client = _make_client()
+    device_name.before_reset.append(_clear_retained_hook(client))
     asyncio.create_task(_subscribe_on_up(client))
     asyncio.create_task(_handle_messages(client, motor))
     # mqtt_as reconnects by itself once connected; only the first connect needs retrying.

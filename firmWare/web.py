@@ -8,6 +8,7 @@ import socket
 import struct
 from time import ticks_ms, ticks_diff
 import config
+import device_name
 from commands import handle
 
 # Routes (all on config.WEB_PORT):
@@ -17,6 +18,7 @@ from commands import handle
 #             {"status": {...}, "event": "stopped"} when it comes to rest, and
 #             nothing while stopped. The page sends console commands as text,
 #             e.g. "speed 8", and gets {"reply": "...", "status": {...}} back.
+#             "rename <name>" renames the device and reboots the board.
 #
 # Why WebSocket rather than HTTP polling: every HTTP request opens and closes a
 # TCP connection, and those lwIP calls stall the interpreter long enough to
@@ -40,6 +42,9 @@ def _load_page():
         page = f.read()
     for name in ("BOARD", "MAX_RPM", "ACCEL_RPM_S", "START_RPM", "GOTO_RPM"):
         page = page.replace("%" + name + "%", str(getattr(config, name)))
+    # The name is user-chosen, so escape it for HTML.
+    safe = config.DEVICE_NAME.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    page = page.replace("%DEVICE_NAME%", safe.replace('"', "&quot;"))
     return page.encode()
 
 ws_clients = []  # open WebSocket connections
@@ -59,6 +64,12 @@ def _frame(payload, opcode=1):
     if n < 126:
         return bytes((0x80 | opcode, n)) + payload
     return bytes((0x80 | opcode, 126)) + struct.pack("!H", n) + payload
+
+
+async def _rename_later(new):
+    # Give the reply time to reach the page before the board resets.
+    await asyncio.sleep(1)
+    await device_name.apply_rename(new)
 
 
 def _parse(c, motor):
@@ -90,7 +101,18 @@ def _parse(c, motor):
         if opcode == 9:  # ping
             c.tx += _frame(data, 10)
         elif opcode == 1:  # text: a console command
-            reply = handle(motor, bytes(data).decode())
+            text = bytes(data).decode()
+            if text.startswith("rename "):
+                # Handled here, not in commands.handle: the name is case-sensitive
+                # and applying it needs the async save-and-reset.
+                new = text[7:].strip()
+                if device_name.valid(new):
+                    reply = "renamed to %s, rebooting" % new
+                    asyncio.create_task(_rename_later(new))
+                else:
+                    reply = "error: invalid name (no empty, '/', '+', '#' or whitespace)"
+            else:
+                reply = handle(motor, text)
             c.tx += _frame(json.dumps({"reply": reply, "status": motor.status()}))
 
 

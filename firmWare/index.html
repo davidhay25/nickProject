@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Stepper (%BOARD%)</title>
+<title>%DEVICE_NAME% (%BOARD%)</title>
 <link rel="icon" href="data:,">
 <style>
 body{font-family:system-ui,sans-serif;max-width:420px;margin:1em auto;padding:0 1em;color:#222}
@@ -29,7 +29,7 @@ td:last-child{text-align:right;font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
-<h1>Stepper <span id="board">%BOARD%</span> <span id="conn">disconnected</span></h1>
+<h1><span id="name">%DEVICE_NAME%</span> <span id="board">%BOARD%</span> <span id="conn">disconnected</span></h1>
 
 <svg viewBox="-70 -60 140 120" width="233" height="200" style="display:block;margin:auto">
   <circle r="44" fill="none" stroke="#bbb" stroke-width="2"/>
@@ -65,6 +65,11 @@ td:last-child{text-align:right;font-variant-numeric:tabular-nums}
   <input id="ga" type="number" min="0" max="359.9" step="0.1" placeholder="angle (0 = top)"
    style="flex:1;padding:.6em;font-size:1em" onkeydown="if(event.key=='Enter')go()">
   <button onclick="go()">Move to angle</button>
+</div>
+<div class="row">
+  <input id="nn" type="text" placeholder="new device name" autocapitalize="off"
+   style="flex:1;padding:.6em;font-size:1em" onkeydown="if(event.key=='Enter')rename()">
+  <button onclick="rename()">Rename</button>
 </div>
 <div id="err"></div>
 
@@ -206,7 +211,7 @@ function connect(){
   ws.onmessage=e=>{
     const m=JSON.parse(e.data);
     rx.add(m,e.data);
-    if('reply' in m)$('err').textContent=m.reply&&m.reply.startsWith('error')?m.reply:'';
+    if('reply' in m)$('err').textContent=m.reply&&(m.reply.startsWith('error')||m.reply.startsWith('renamed'))?m.reply:'';
     show(m.status);
   };
   ws.onclose=()=>{
@@ -222,6 +227,7 @@ function cmd(c){
   else $('err').textContent='not connected';
 }
 function go(){const v=$('ga').value;if(v!=='')cmd('goto '+v);}
+function rename(){const v=$('nn').value.trim();if(v!=='')cmd('rename '+v);}
 
 $('speed').oninput=e=>{dragging=true;$('sv').textContent=e.target.value;};
 $('speed').onchange=e=>{dragging=false;cmd('speed '+e.target.value);};

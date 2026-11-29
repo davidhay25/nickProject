@@ -53,14 +53,24 @@ RELEASE_WHEN_STOPPED = True
 # Set to None to use the default.
 WIFI_TXPOWER = _board["wifi_txpower"]
 
+# Unique name of this device, used in every MQTT topic. Generated on first boot
+# (stepper-<chip id>) and kept in device_name.txt; change it by publishing to
+# <base>/rename or from the device web page (the board then reboots).
+import device_name
+DEVICE_NAME = device_name.load()
+
 # MQTT broker. Credentials live in credentials.py.
-# Subscribes to <prefix>/speed (RPM, e.g. "8"), <prefix>/direction ("cw" / "ccw")
-# and <prefix>/goto (degrees, e.g. "90" - publish without retain or it re-runs on reboot).
-# Publishes <prefix>/angle (degrees, retained) every second while moving and once on stopping,
-# and <prefix>/status (JSON: running, speed, direction, goto, angle; retained) when a setting changes.
+# <base> is <prefix>/<device name>, e.g. node/stepper-a1b2c3.
+# Subscribes to <base>/speed (RPM, e.g. "8"), <base>/direction ("cw" / "ccw"),
+# <base>/goto (degrees, e.g. "90" - publish without retain or it re-runs on reboot)
+# and <base>/rename (new device name; publish without retain; the board reboots).
+# Publishes <base>/angle (degrees, retained) every second while moving and once on stopping,
+# and <base>/status (JSON: name, ip, running, speed, direction, goto, angle; retained)
+# when a setting or the IP changes.
 MQTT_SERVER = "192.168.86.23"  # Mac running ./start-mosquitto.sh
 MQTT_PORT = 1883
-MQTT_TOPIC_PREFIX = "stepper"
+MQTT_TOPIC_PREFIX = "node"
+MQTT_BASE_TOPIC = MQTT_TOPIC_PREFIX + "/" + DEVICE_NAME
 # How often (ms) mqtt_as checks the socket for incoming messages (library default 5).
 # Fewer checks disturb timer-based step timing less; inbound commands wait up to this long.
 MQTT_POLL_MS = 100
