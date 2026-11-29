@@ -74,7 +74,7 @@ There are no tests or build tooling. Deploy with `mpremote` from `.venv`, or the
 
 - `mqtt_bridge.py` and `lib/mqtt_as/` are required for MQTT operation.
 - `main.py` runs automatically on boot. The web UI is at `http://<board-ip>:80/`, and the IP is printed on boot (`web: http://...`).
-- MQTT uses topics `<prefix>/speed`, `<prefix>/direction` and `<prefix>/goto` (inbound) and `<prefix>/angle` and `<prefix>/status` (outbound, retained; `status` is JSON, published when running/speed/direction/goto change from any transport). Start the broker with `./start-mosquitto.sh`.
+- MQTT subscribes to `<prefix>/speed`, `<prefix>/direction`, `<prefix>/goto`, `<prefix>/start`, `<prefix>/stop`, `<prefix>/reverse` and `<prefix>/rename`. Publish commands without retain so they do not run again on reboot. It publishes retained `<prefix>/angle` updates while moving and a retained `<prefix>/status` JSON (including `name`, `ip`, `board`, `running`, `speed`, `direction`, `goto`, `angle` and `actual_rpm`) when settings or the IP change. `<prefix>/online` is retained as `1` while connected and has a retained `0` last will on disconnect. Start the broker with `./start-mosquitto.sh`.
 
 ## Conventions
 

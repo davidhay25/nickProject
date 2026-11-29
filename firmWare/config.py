@@ -62,11 +62,13 @@ DEVICE_NAME = device_name.load()
 # MQTT broker. Credentials live in credentials.py.
 # <base> is <prefix>/<device name>, e.g. node/stepper-a1b2c3.
 # Subscribes to <base>/speed (RPM, e.g. "8"), <base>/direction ("cw" / "ccw"),
-# <base>/goto (degrees, e.g. "90" - publish without retain or it re-runs on reboot)
-# and <base>/rename (new device name; publish without retain; the board reboots).
+# <base>/goto (degrees), <base>/start, <base>/stop, <base>/reverse and <base>/rename
+# (new device name; the board reboots). Publish commands without retain so they do
+# not run again on reboot.
 # Publishes <base>/angle (degrees, retained) every second while moving and once on stopping,
-# and <base>/status (JSON: name, ip, running, speed, direction, goto, angle; retained)
-# when a setting or the IP changes.
+# and <base>/status (retained JSON including name, ip, board, running, speed, direction,
+# goto, angle and actual_rpm) when a setting or the IP changes. <base>/online is retained
+# as "1" while connected, with a retained "0" last will when the connection is lost.
 MQTT_SERVER = "192.168.86.23"  # Mac running ./start-mosquitto.sh
 MQTT_PORT = 1883
 MQTT_TOPIC_PREFIX = "node"

@@ -1,0 +1,30 @@
+export type BrokerConnection = 'connecting' | 'connected' | 'reconnecting' | 'offline'
+
+export interface DeviceStatus {
+  name: string
+  ip: string
+  board?: string
+  running: boolean
+  speed: number
+  direction: 'cw' | 'ccw'
+  goto: number | null
+  angle: number
+  actual_rpm?: number
+}
+
+export interface FleetDevice {
+  id: string
+  status?: DeviceStatus
+  angle?: number
+  online: boolean | null
+  lastSeen: number
+  statusAt?: number
+  angleAt?: number
+}
+
+export type FleetEvent =
+  | { type: 'snapshot'; connection: BrokerConnection; devices: FleetDevice[] }
+  | { type: 'device'; device: FleetDevice }
+  | { type: 'removed'; id: string }
+  | { type: 'connection'; connection: BrokerConnection; message: string }
+  | { type: 'rx' | 'tx'; id: string; time: string; topic: string; payload: string }

@@ -9,7 +9,10 @@ from commands import handle
 from stepper import watch_angle
 
 # MQTT topic leaf -> console command it maps to.
-TOPIC_COMMANDS = {"speed": "speed", "direction": "dir", "goto": "goto"}
+TOPIC_COMMANDS = {
+    "speed": "speed", "direction": "dir", "goto": "goto",
+    "start": "start", "stop": "stop", "reverse": "reverse",
+}
 
 
 def _ip():
@@ -26,6 +29,7 @@ def _make_client():
     mqtt_config["client_id"] = config.DEVICE_NAME  # unique per device on the broker
     mqtt_config["queue_len"] = 1  # use the async-iterator message interface
     mqtt_config["poll_ms"] = config.MQTT_POLL_MS
+    mqtt_config["will"] = (config.MQTT_BASE_TOPIC + "/online", "0", True, 0)
     client = MQTTClient(mqtt_config)
     if config.WIFI_TXPOWER is not None:
         # Must be set after the interface is active, which MQTTClient() does.
@@ -40,6 +44,7 @@ async def _subscribe_on_up(client):
         client.up.clear()
         for leaf in list(TOPIC_COMMANDS) + ["rename"]:
             await client.subscribe("%s/%s" % (config.MQTT_BASE_TOPIC, leaf), 1)
+        await client.publish(config.MQTT_BASE_TOPIC + "/online", "1", retain=True, qos=0)
         print("mqtt: %s (%s) connected, subscribed to %s/{%s,rename}" % (
             config.DEVICE_NAME, _ip(), config.MQTT_BASE_TOPIC, ",".join(TOPIC_COMMANDS)))
 
@@ -93,7 +98,8 @@ async def _publish_status(client, motor, interval_s=1):
                 "name": config.DEVICE_NAME, "ip": ip,
                 "running": st["running"], "speed": st["speed"],
                 "direction": st["direction"], "goto": st["goto"],
-                "angle": st["angle"]}), retain=True, qos=0)
+                "angle": st["angle"], "actual_rpm": st["actual_rpm"],
+                "board": config.BOARD}), retain=True, qos=0)
             last = key
         await asyncio.sleep(interval_s)
 
@@ -102,7 +108,7 @@ def _clear_retained_hook(client):
     async def clear():
         # Empty retained payloads remove the old name's messages from the broker.
         if client.isconnected():
-            for leaf in ("status", "angle"):
+            for leaf in ("status", "angle", "online"):
                 await client.publish("%s/%s" % (config.MQTT_BASE_TOPIC, leaf), "", retain=True, qos=0)
 
     return clear

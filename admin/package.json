@@ -1,0 +1,24 @@
+{
+  "name": "stepper-fleet-admin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "nuxt build",
+    "dev": "nuxt dev",
+    "postinstall": "nuxt prepare",
+    "preview": "nuxt preview",
+    "test": "vitest run",
+    "typecheck": "nuxt typecheck"
+  },
+  "dependencies": {
+    "@pinia/nuxt": "^1.0.3",
+    "mqtt": "^5.10.4",
+    "nuxt": "^4.0.0",
+    "pinia": "^4.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "vitest": "^3.2.4",
+    "vue-tsc": "^3.3.14"
+  }
+}
