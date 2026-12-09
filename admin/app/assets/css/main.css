@@ -191,6 +191,16 @@ button {
   padding: 0.3rem 0;
 }
 
+.memory-table {
+  border: 1px solid currentColor;
+}
+
+.memory-table th,
+.memory-table td {
+  border: 1px solid currentColor;
+  padding: 0.3rem 0.5rem;
+}
+
 .device-status-table td:last-child {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -259,6 +269,26 @@ button {
   flex: 1;
   gap: 0.35rem;
   min-width: 10rem;
+}
+
+.control-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #aeb4bb;
+  border-radius: 0.4rem;
+  font: inherit;
+  resize: vertical;
+}
+
+.control-form textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.note-save {
+  width: 100%;
+  text-align: right;
 }
 
 .control-form input {
@@ -361,4 +391,64 @@ button {
   .feed-toolbar {
     flex-wrap: wrap;
   }
+}
+.feature-toggles {
+  align-items: center;
+}
+
+.feature-toggles .feature-title {
+  width: 100%;
+}
+
+.control-form label.feature-option {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  min-height: 2.5rem;
+}
+
+.control-form .feature-option input[type='checkbox'] {
+  width: 1.1rem;
+  height: 1.1rem;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.device-tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin: 1rem 0;
+  border-bottom: 1px solid #8884;
+}
+
+.device-tabs button {
+  padding: 0.4rem 1rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.device-tabs button.active {
+  border-bottom-color: currentColor;
+  font-weight: 600;
+}
+
+.device-environment .muted {
+  opacity: 0.7;
+}
+
+.env-chart {
+  width: 100%;
+  margin: 0 0 1rem;
+}
+
+.env-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
 }

@@ -1,0 +1,21 @@
+[Unit]
+Description=Stepper fleet admin (Nuxt/Nitro)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/opt/stepper-admin
+ExecStart=/usr/bin/node .output/server/index.mjs
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+Environment=HOST=0.0.0.0
+Environment=PORT=3000
+# Mosquitto runs on this same Pi
+Environment=NUXT_MQTT_URL=mqtt://127.0.0.1:1883
+#Environment=NUXT_MQTT_USERNAME=
+#Environment=NUXT_MQTT_PASSWORD=
+
+[Install]
+WantedBy=multi-user.target

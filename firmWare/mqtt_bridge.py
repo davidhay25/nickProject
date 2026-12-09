@@ -1,10 +1,14 @@
 import asyncio
+import gc
 import json
 import network
+import os
 from mqtt_as import MQTTClient, config as mqtt_config
 import config
 import credentials
 import device_name
+import features
+import notes
 from commands import handle
 from stepper import watch_angle
 
@@ -42,11 +46,14 @@ async def _subscribe_on_up(client):
     while True:
         await client.up.wait()
         client.up.clear()
-        for leaf in list(TOPIC_COMMANDS) + ["rename"]:
+        leaves = (list(TOPIC_COMMANDS) if config.STEPPER_ENABLED else []) + ["rename", "features", "getnote", "setnote"]
+        if config.ENV_ENABLED:
+            leaves.append("interval")
+        for leaf in leaves:
             await client.subscribe("%s/%s" % (config.MQTT_BASE_TOPIC, leaf), 1)
         await client.publish(config.MQTT_BASE_TOPIC + "/online", "1", retain=True, qos=0)
-        print("mqtt: %s (%s) connected, subscribed to %s/{%s,rename}" % (
-            config.DEVICE_NAME, _ip(), config.MQTT_BASE_TOPIC, ",".join(TOPIC_COMMANDS)))
+        print("mqtt: %s (%s) connected, subscribed to %s/{%s}" % (
+            config.DEVICE_NAME, _ip(), config.MQTT_BASE_TOPIC, ",".join(leaves)))
 
 
 async def _handle_messages(client, motor):
@@ -65,7 +72,38 @@ async def _handle_messages(client, motor):
             if err:
                 print("mqtt rename %r ignored: %s" % (new, err))
             continue
-        cmd = TOPIC_COMMANDS.get(leaf)
+        if leaf == "features":
+            if retained:
+                continue
+            try:
+                change = json.loads(msg)
+            except ValueError:
+                change = None
+            err = await features.apply_change(
+                config.FEATURES, config.FEATURE_DEFAULTS, change)
+            if err:
+                print("mqtt features %r ignored: %s" % (msg, err))
+            continue
+        if leaf == "interval":
+            if retained or not config.ENV_ENABLED:
+                continue
+            import sensors
+            err = sensors.set_interval(config, msg.decode())
+            if err:
+                print("mqtt interval %r ignored: %s" % (msg, err))
+            continue
+        if leaf in ("getnote", "setnote"):
+            if leaf == "setnote":
+                if retained:
+                    continue
+                err = notes.save(msg.decode())
+                if err:
+                    print("mqtt setnote ignored: %s" % err)
+                    continue
+            if client.isconnected():
+                await client.publish(config.MQTT_BASE_TOPIC + "/note", notes.load(), retain=False, qos=0)
+            continue
+        cmd = TOPIC_COMMANDS.get(leaf) if motor else None
         if cmd is None:
             continue
         payload = msg.decode().strip()
@@ -84,22 +122,62 @@ async def _publish_angle(client, motor):
     await watch_angle(motor, send)
 
 
+async def _publish_environment(client, interval_s=1):
+    # Publish each new sensor reading once. The sampling task owns the sensor; this only
+    # forwards its latest reading, so nothing stale is sent after a sensor failure.
+    import sensors
+    topic = config.MQTT_BASE_TOPIC + "/environment"
+    last_seq = 0
+    while True:
+        reading = sensors.latest
+        if reading is not None and sensors.seq != last_seq and client.isconnected():
+            last_seq = sensors.seq
+            data = dict(reading)
+            data["name"] = config.DEVICE_NAME
+            await client.publish(topic, json.dumps(data), retain=True, qos=0)
+        await asyncio.sleep(interval_s)
+
+
 async def _publish_status(client, motor, interval_s=1):
     # Publish the settings (from any transport: serial, web or MQTT) when they change.
     # Only compares a few fields locally each second; the network is used only on a change.
     topic = config.MQTT_BASE_TOPIC + "/status"
     last = None
+    # supported = what this board can do; features = what is currently switched on.
+    extra = {"supported": list(config.FEATURE_DEFAULTS), "features": config.FEATURES}
+    ticks = 0
     while True:
-        st = motor.status()
+        # Re-assert "online" every 30 s so a stale retained last-will "0" heals itself.
+        if ticks % 30 == 0 and client.isconnected():
+            await client.publish(config.MQTT_BASE_TOPIC + "/online", "1", retain=True, qos=0)
+            last = None  # also re-publish status, so retained data deleted on the broker comes back
+        ticks += 1
+        st = motor.status() if motor else None
         ip = _ip()
-        key = (st["running"], st["speed"], st["direction"], st["goto"], ip)
+        key = (st["running"], st["speed"], st["direction"], st["goto"], ip) if st else (ip,)
+        key += (config.ENV_SAMPLE_INTERVAL_S,)
         if key != last and client.isconnected():
-            await client.publish(topic, json.dumps({
-                "name": config.DEVICE_NAME, "ip": ip,
-                "running": st["running"], "speed": st["speed"],
-                "direction": st["direction"], "goto": st["goto"],
-                "angle": st["angle"], "actual_rpm": st["actual_rpm"],
-                "board": config.BOARD}), retain=True, qos=0)
+            raw_free = gc.mem_free()  # before collecting: includes garbage
+            gc.collect()
+            doc = {"name": config.DEVICE_NAME, "ip": ip, "board": config.BOARD,
+                   "mem_free_raw": raw_free,
+                   "mem_free": gc.mem_free(),
+                   "mem_total": gc.mem_free() + gc.mem_alloc()}
+            try:
+                fs = os.statvfs("/")
+                doc["flash_free"] = fs[0] * fs[3]
+                doc["flash_total"] = fs[0] * fs[2]
+            except OSError:
+                pass
+            doc.update(extra)
+            if config.ENV_ENABLED:
+                doc["env_interval"] = config.ENV_SAMPLE_INTERVAL_S
+            if st:
+                doc.update({
+                    "running": st["running"], "speed": st["speed"],
+                    "direction": st["direction"], "goto": st["goto"],
+                    "angle": st["angle"], "actual_rpm": st["actual_rpm"]})
+            await client.publish(topic, json.dumps(doc), retain=True, qos=0)
             last = key
         await asyncio.sleep(interval_s)
 
@@ -108,7 +186,7 @@ def _clear_retained_hook(client):
     async def clear():
         # Empty retained payloads remove the old name's messages from the broker.
         if client.isconnected():
-            for leaf in ("status", "angle", "online"):
+            for leaf in ("status", "angle", "environment", "online"):
                 await client.publish("%s/%s" % (config.MQTT_BASE_TOPIC, leaf), "", retain=True, qos=0)
 
     return clear
@@ -117,6 +195,7 @@ def _clear_retained_hook(client):
 async def mqtt_bridge(motor):
     client = _make_client()
     device_name.before_reset.append(_clear_retained_hook(client))
+    features.before_reset.append(_clear_retained_hook(client))
     asyncio.create_task(_subscribe_on_up(client))
     asyncio.create_task(_handle_messages(client, motor))
     # mqtt_as reconnects by itself once connected; only the first connect needs retrying.
@@ -125,7 +204,17 @@ async def mqtt_bridge(motor):
             await client.connect()
             break
         except OSError as e:
-            print("mqtt: connect failed (%s), retrying in 10s" % e)
+            print("mqtt: connect failed (%s), retrying in 10s (mem_free %d)" % (e, gc.mem_free()))
+            # Release half-open sockets/buffers; repeated WiFi attempts on a fragmented
+            # heap are what produce "WiFi Out of Memory".
+            try:
+                client.close()
+            except Exception:
+                pass
+            gc.collect()
             await asyncio.sleep(10)
-    asyncio.create_task(_publish_angle(client, motor))
+    if motor:
+        asyncio.create_task(_publish_angle(client, motor))
+    if config.ENV_ENABLED:
+        asyncio.create_task(_publish_environment(client))
     asyncio.create_task(_publish_status(client, motor))

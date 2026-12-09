@@ -8,7 +8,8 @@
     "postinstall": "nuxt prepare",
     "preview": "nuxt preview",
     "test": "vitest run",
-    "typecheck": "nuxt typecheck"
+    "typecheck": "nuxt typecheck",
+    "deploy": "bash deploy/deploy.sh"
   },
   "dependencies": {
     "@pinia/nuxt": "^1.0.3",

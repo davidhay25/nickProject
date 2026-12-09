@@ -11,7 +11,7 @@ async def serial_console(motor):
         line = await reader.readline()
         if isinstance(line, bytes):
             line = line.decode()
-        reply = handle(motor, line)
+        reply = handle(motor, line) if motor else "stepper disabled on this device"
         if reply:
             print(reply)
 

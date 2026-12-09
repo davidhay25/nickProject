@@ -1,23 +1,29 @@
 # Hardware and motion settings. Adjust for your board and motor.
 
-# Select the board in use; must be a key of BOARDS.
-BOARD = "esp32"
+# The board is autodetected: RP2 chips (Pico) use "pico", anything else uses "esp32".
+import sys
+BOARD = "pico" if sys.platform == "rp2" else "esp32"
 
 # Per-board wiring and hardware differences. Everything else below is shared.
 #   pins:        GPIO numbers wired to ULN2003 IN1..IN4, in order.
 #   stepping:    "timer" (machine.Timer callback) or "pio" (RP2 only: steps timed in
 #                hardware, unaffected by network or other work; needs consecutive pins).
-#   timer_id:    machine.Timer id for "timer" stepping (-1 = virtual timer, the only kind on RP2).
+#   timer_id:    machine.Timer id for "timer" stepping.
 #   pio_sm:      first of the two PIO state machines used by "pio" stepping (not 3 or 7).
 #   wifi_txpower: Wi-Fi transmit power in dBm (see WIFI_TXPOWER below), or None for default.
+#   i2c:         hardware I2C bus for the environment sensor (id, sda, scl, freq).
 BOARDS = {
     # Avoid strapping pins (0, 2, 5, 12, 15), flash pins (6-11) and input-only pins (34-39).
-    "esp32": {"pins": (25, 26, 27, 17), "stepping": "timer", "timer_id": 0, "wifi_txpower": 8},
+    "esp32": {"pins": (25, 26, 27, 17), "stepping": "timer", "timer_id": 0, "wifi_txpower": 8,
+              # SparkFun ESP32 Thing Plus Qwiic connector: SDA=GPIO23, SCL=GPIO22.
+              "i2c": {"id": 0, "sda": 23, "scl": 22, "freq": 400000},
+              "features": {"stepper": True, "environment": True}},
     # Raspberry Pi Pico W. Avoid GP23, GP24, GP25 and GP29 (used by the Wi-Fi chip).
     # GP10..GP13 are ordinary GPIOs; change to match your wiring.
-    # Set "stepping" to "timer" to compare against the virtual-timer driver.
-    "pico": {"pins": (10, 11, 12, 13), "stepping": "pio", "pio_sm": 0, "timer_id": -1,
-             "wifi_txpower": None},
+    # The Pico always uses PIO stepping.
+    "pico": {"pins": (10, 11, 12, 13), "stepping": "pio", "pio_sm": 0, "wifi_txpower": None,
+             "i2c": {"id": 0, "sda": 4, "scl": 5, "freq": 400000},  # GP4/GP5: check wiring
+             "features": {"stepper": True, "environment": False}},
 }
 if BOARD not in BOARDS:
     raise ValueError("unknown BOARD %r (choose from %s)" % (BOARD, ", ".join(BOARDS)))
@@ -53,6 +59,33 @@ RELEASE_WHEN_STOPPED = True
 # Set to None to use the default.
 WIFI_TXPOWER = _board["wifi_txpower"]
 
+# Optional features and their defaults per board (BOARDS[...]["features"]). Set a
+# feature to False for a board that lacks the hardware. Per-device overrides are kept in
+# features.json and changed by publishing {"stepper": false} to <base>/features (reboots).
+# Add a new sensor by adding one entry here and one module that main.py starts.
+import features
+FEATURE_DEFAULTS = _board.get("features", {})
+FEATURES = features.load(FEATURE_DEFAULTS)
+STEPPER_ENABLED = FEATURES.get("stepper", False)
+ENV_ENABLED = FEATURES.get("environment", False)
+
+# Environment sensor (feature "environment"): I2C pins come from BOARDS[...]["i2c"].
+# Sensors are listed in sensors.DRIVERS. ENV_I2C_ADDR is 0x77 on the SparkFun BME280
+# (0x76 if the address jumper is cut). Readings go to <base>/environment (retained JSON
+# that also includes the device "name").
+I2C = _board.get("i2c")
+ENV_SENSOR = "bme280"
+ENV_I2C_ADDR = 0x77
+ENV_SAMPLE_INTERVAL_S = 5     # seconds; default, overridden by env_interval.txt / <base>/interval
+if ENV_ENABLED:
+    import sensors
+    ENV_SAMPLE_INTERVAL_S = sensors.load_interval(ENV_SAMPLE_INTERVAL_S)
+ENV_LOG_TO_CONSOLE = True
+
+# Serve the device web page (needs the stepper). Off on the ESP32 to leave heap free for
+# Wi-Fi/MQTT ("WiFi Out of Memory"); set True to re-enable it there.
+WEB_ENABLED = (BOARD != "esp32") and STEPPER_ENABLED
+
 # Unique name of this device, used in every MQTT topic. Generated on first boot
 # (stepper-<chip id>) and kept in device_name.txt; change it by publishing to
 # <base>/rename or from the device web page (the board then reboots).
@@ -69,7 +102,9 @@ DEVICE_NAME = device_name.load()
 # and <base>/status (retained JSON including name, ip, board, running, speed, direction,
 # goto, angle and actual_rpm) when a setting or the IP changes. <base>/online is retained
 # as "1" while connected, with a retained "0" last will when the connection is lost.
-MQTT_SERVER = "192.168.86.23"  # Mac running ./start-mosquitto.sh
+# MQTT_SERVER = "192.168.86.236"  # Mac running ./start-mosquitto.sh
+
+MQTT_SERVER = "192.168.86.30"  # rpi
 MQTT_PORT = 1883
 MQTT_TOPIC_PREFIX = "node"
 MQTT_BASE_TOPIC = MQTT_TOPIC_PREFIX + "/" + DEVICE_NAME

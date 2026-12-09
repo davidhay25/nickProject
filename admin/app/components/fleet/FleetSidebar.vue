@@ -9,7 +9,7 @@ const selectedId = computed(() => typeof route.params.id === 'string' ? route.pa
 
 <template>
   <aside class="fleet-sidebar">
-    <h1>Stepper fleet</h1>
+    <h1>Device fleet</h1>
     <FleetBrokerBadge
       :connection="fleetStore.connection"
       :message="fleetStore.connectionMessage"

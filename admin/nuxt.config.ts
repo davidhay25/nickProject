@@ -14,7 +14,7 @@ export default defineNuxtConfig({
     preset: 'node-server',
   },
   runtimeConfig: {
-    mqttUrl: 'mqtt://127.0.0.1:1883',
+    mqttUrl: 'mqtt://192.168.86.30:1883',
     mqttUsername: '',
     mqttPassword: '',
     mqttTopicPrefix: 'node',

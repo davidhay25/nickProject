@@ -2,12 +2,39 @@ import { describe, expect, it } from 'vitest'
 import { getFleetSubscriptions, parseFleetMessage } from '../shared/mqttTopics'
 
 describe('fleet MQTT topics', () => {
-  it('subscribes to status, angle and online for every device', () => {
+  it('parses environment readings and clears', () => {
+    expect(parseFleetMessage(
+      'node/a/environment',
+      '{"sensor":"bme280","temperature":21.4,"humidity":45.2,"pressure":1013.2}',
+      'node',
+    )).toEqual({
+      deviceId: 'a',
+      kind: 'environment',
+      environment: { sensor: 'bme280', temperature: 21.4, humidity: 45.2, pressure: 1013.2 },
+    })
+    expect(parseFleetMessage('node/a/environment', '', 'node')).toEqual({
+      deviceId: 'a', kind: 'environment', environment: null,
+    })
+    expect(parseFleetMessage('node/a/environment', '{"sensor":"x"}', 'node')).toBeNull()
+  })
+
+  it('subscribes to status, angle, online and environment for every device', () => {
     expect(getFleetSubscriptions('//node//')).toEqual([
       'node/+/status',
       'node/+/angle',
       'node/+/online',
+      'node/+/environment',
+      'node/+/note',
     ])
+  })
+
+  it('parses note messages, including an empty note', () => {
+    expect(parseFleetMessage('node/a/note', 'hello\nworld', 'node')).toEqual({
+      deviceId: 'a', kind: 'note', note: 'hello\nworld',
+    })
+    expect(parseFleetMessage('node/a/note', '', 'node')).toEqual({
+      deviceId: 'a', kind: 'note', note: '',
+    })
   })
 
   it('parses status with optional fields', () => {

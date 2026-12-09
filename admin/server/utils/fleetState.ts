@@ -117,6 +117,16 @@ export function createFleetState(feedMax = 100, now: () => number = Date.now): F
         device.angle = message.status.angle
         device.statusAt = timestamp
         device.angleAt = timestamp
+      } else if (message.kind === 'environment') {
+        if (message.environment) {
+          device.environment = message.environment
+          device.environmentAt = timestamp
+        } else {
+          delete device.environment
+          delete device.environmentAt
+        }
+      } else if (message.kind === 'note') {
+        device.note = message.note
       } else if (message.kind === 'angle') {
         device.angle = message.angle
         device.angleAt = timestamp

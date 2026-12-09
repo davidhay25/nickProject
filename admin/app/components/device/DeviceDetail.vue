@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, toRef } from 'vue'
+import { computed, ref, toRef, watch } from 'vue'
 import type { DeviceCommand } from '../../../shared/commands'
 import { useDeviceCommands } from '../../composables/useDeviceCommands'
 import { useDialModel } from '../../composables/useDialModel'
@@ -29,6 +29,17 @@ const state = computed(() => {
   return status.value.running ? 'running' : 'stopped'
 })
 const angle = computed(() => device.value?.angle ?? status.value?.angle ?? null)
+const tab = ref<'control' | 'stepper' | 'environment' | 'messages'>('control')
+const envSupported = computed(() => status.value?.supported?.includes('environment') ?? false)
+const envEnabled = computed(() => status.value?.features?.environment === true)
+const envHistory = computed(() => fleetStore.envHistory[props.id] ?? [])
+const stepperEnabled = computed(() => status.value?.features?.stepper !== false)
+const tabs = computed(() => [
+  { key: 'control' as const, label: 'Control' },
+  ...(stepperEnabled.value ? [{ key: 'stepper' as const, label: 'Stepper' }] : []),
+  ...(envSupported.value ? [{ key: 'environment' as const, label: 'Environment' }] : []),
+  { key: 'messages' as const, label: 'Messages' },
+])
 const commandDisabled = computed(() => commands.pending.value || device.value?.online === false)
 const errorMessage = computed(() => (
   commands.error.value || (device.value?.online === false ? 'Device is offline' : '')
@@ -47,6 +58,21 @@ async function rename(name: string): Promise<void> {
   if (!commands.error.value) {
     await navigateTo('/devices')
   }
+}
+
+// Ask the device for its current note whenever it is selected (or becomes known/online).
+watch(
+  () => `${props.id}|${device.value?.online !== false}`,
+  (key) => {
+    if (key.endsWith('|true')) {
+      void commands.send({ cmd: 'getnote' }, true)
+    }
+  },
+  { immediate: true },
+)
+
+async function setFeature(name: string, enabled: boolean): Promise<void> {
+  await commands.send({ cmd: 'features', value: { [name]: enabled } })
 }
 
 function clearFeed(kind: 'rx' | 'tx'): void {
@@ -69,10 +95,34 @@ function downloadFeed(kind: 'rx' | 'tx'): void {
   <section v-else class="device-detail">
     <DeviceHeader :status="status" :online="device.online" />
 
-    <div class="device-overview">
+    <div class="device-tabs" role="tablist">
+      <button
+        v-for="t in tabs"
+        :key="t.key"
+        type="button"
+        role="tab"
+        :aria-selected="tab === t.key"
+        :class="{ active: tab === t.key }"
+        @click="tab = t.key"
+      >
+        {{ t.label }}
+      </button>
+    </div>
+
+    <template v-if="tab === 'environment'">
+      <DeviceEnvironment
+        :enabled="envEnabled"
+        :supported="envSupported"
+        :reading="device.environment"
+        :reading-at="device.environmentAt"
+        :history="envHistory"
+      />
+    </template>
+
+    <div v-if="tab === 'stepper' && stepperEnabled" class="device-overview">
       <div class="device-readouts">
         <DeviceAngleDial :angle="shownAngle" :goto="status.goto" />
-        <DeviceStatusTable :angle="angle" :rpm="rpm" :state="state" />
+        <DeviceStepperStatus :angle="angle" :rpm="rpm" :state="state" />
       </div>
 
       <div class="device-controls">
@@ -80,12 +130,42 @@ function downloadFeed(kind: 'rx' | 'tx'): void {
         <DirectionToggle :direction="status.direction" :disabled="commandDisabled" @change="send({ cmd: 'direction', value: $event })" />
         <RunToggle :running="status.running" :disabled="commandDisabled" @change="send({ cmd: $event })" />
         <GotoForm :disabled="commandDisabled" @submit="send({ cmd: 'goto', value: $event })" />
+        <DeviceErrorLine :message="errorMessage" />
+      </div>
+    </div>
+
+    <div v-if="tab === 'control'" class="device-overview">
+      <div class="device-readouts">
+        <DeviceStatusTable :show-motor="false" :angle="angle" :rpm="rpm" :state="state" :mem-free="status.mem_free ?? null" :mem-total="status.mem_total ?? null" :mem-free-raw="status.mem_free_raw ?? null" :flash-free="status.flash_free ?? null" :flash-total="status.flash_total ?? null" />
+      </div>
+
+      <div class="device-controls">
+        <div style="display: flex; flex-wrap: nowrap; gap: 1.5rem; align-items: flex-start">
+          <FeatureToggles
+            v-if="status.supported?.length"
+            :supported="status.supported"
+            :features="status.features ?? {}"
+            :disabled="commandDisabled"
+            @change="setFeature"
+          />
+          <DeviceIntervalForm
+            v-if="envSupported"
+            :interval="status.env_interval"
+            :disabled="commandDisabled || !envEnabled"
+            @interval="send({ cmd: 'interval', value: $event })"
+          />
+        </div>
+        <NoteForm
+          :note="device.note"
+          :disabled="commandDisabled"
+          @save="send({ cmd: 'setnote', value: $event })"
+        />
         <RenameForm :disabled="commandDisabled" @submit="rename" />
         <DeviceErrorLine :message="errorMessage" />
       </div>
     </div>
 
-    <div class="feed-grid">
+    <div v-if="tab === 'messages'" class="feed-grid">
       <MessageFeed
         title="Device → admin"
         :entries="rxEntries"

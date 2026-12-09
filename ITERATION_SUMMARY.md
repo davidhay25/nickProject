@@ -43,5 +43,5 @@ firmWare/.venv/bin/mpremote connect /dev/cu.usbmodem1101 reset
 
 ## Notes / follow-ups
 - Not tested by hand in a browser: the dial animation, the controls and downloading the feeds.
-- The repo's `firmWare/config.py` still has `BOARD = "esp32"`. Don't copy it to the Pico.
+- `firmWare/config.py` now autodetects the board, so it is safe to copy to the Pico.
 - `firmWare/mosquitto/data/mosquitto.db` was already modified before this work started. It is the broker's data file.

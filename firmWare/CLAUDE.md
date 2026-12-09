@@ -9,7 +9,7 @@ MicroPython firmware that runs a 28BYJ-48 stepper motor (via a ULN2003 driver bo
 
 ## Multi-board support
 
-The same code runs on every supported board. All board differences live in one place, `config.BOARDS`, and `config.BOARD` picks the active one. **Set `BOARD` to match the board you are deploying to** (it is currently `"esp32"`).
+The same code runs on every supported board. All board differences live in one place, `config.BOARDS`, and `config.BOARD` picks the active one. **The board is autodetected** from `sys.platform` (`"rp2"` gives `"pico"`, anything else `"esp32"`), so the same files can be copied to any board. Pins are still per board: edit the entry in `BOARDS` if your wiring differs.
 
 | Board | `BOARD` | Pins (IN1..IN4) | Stepping | Notes |
 |---|---|---|---|---|
@@ -21,7 +21,7 @@ The same code runs on every supported board. All board differences live in one p
 - **Different boards have different pin connections.** `PINS` (a 4-tuple in IN1..IN4 order) is the only wiring-specific setting. Nothing else in the code hardcodes pins.
 - To add a board, add an entry to `BOARDS`. Keep every board-specific value there, and never hardcode pins, timer IDs or state machine IDs in `stepper.py`, `web.py` or `main.py`. For a new MCU, also check that `machine.Pin`, `machine.Timer` and `network.WLAN` (including `txpower`) behave the same, and check its pin restrictions.
 - ESP32 pin rules (also in `config.py`): avoid strapping pins (0, 2, 5, 12, 15), flash pins (6-11) and input-only pins (34-39).
-- Pico rules: use a Pico W for Wi-Fi, and avoid GP23, GP24, GP25 and GP29 (Wi-Fi chip). PIO stepping uses two state machines (`pio_sm` and `pio_sm + 1`, same PIO block, so not 3 or 7) that time and output the steps in hardware, so network and other Python work can't disturb them. PIO needs IN1..IN4 on consecutive GPIOs. Set `"stepping": "timer"` to fall back to `Timer`, which on RP2 only supports virtual timers (`timer_id=-1`) and may lose steps at high rates.
+- Pico rules: use a Pico W for Wi-Fi, and avoid GP23, GP24, GP25 and GP29 (Wi-Fi chip). PIO stepping uses two state machines (`pio_sm` and `pio_sm + 1`, same PIO block, so not 3 or 7) that time and output the steps in hardware, so network and other Python work can't disturb them. PIO needs IN1..IN4 on consecutive GPIOs. The Pico always uses PIO stepping; there is no timer option.
 - Other per-board settings outside the code: the serial port (the PyCharm MicroPython Tools plugin stores it in `.idea/micropython-tools-settings.xml`).
 
 ## Layout
@@ -39,6 +39,8 @@ The same code runs on every supported board. All board differences live in one p
 | `index.html` | Control page. `%MAX_RPM%`, `%ACCEL_RPM_S%`, `%START_RPM%` and `%GOTO_RPM%` are filled in from `config` by `web._load_page()`. |
 | `wifi.py` | `keep_wifi()`: connect and reconnect. |
 | `mqtt_bridge.py` | MQTT subscribe/publish. |
+| `sensors.py` | Environment sensor (feature `environment`): `DRIVERS` registry, hardware I2C setup, async `sample()` and `environment_task()`, which logs readings (`ENV_LOG_TO_CONSOLE`) every `ENV_SAMPLE_INTERVAL_S` and keeps the latest one for `mqtt_bridge`. Add a device with a driver class in `lib/` plus a registry entry. `lib/bme280.py` is the BME280 driver (forced mode, integer maths). Wiring: SDA/SCL per `BOARDS[...]["i2c"]` (ESP32 Qwiic: GPIO23 SDA/GPIO22 SCL; Pico GP4/GP5 unverified), address `ENV_I2C_ADDR` 0x77 (0x76 if jumpered). Sensor failures are logged and retried with backoff. Set `ENV_SAMPLE_INTERVAL_S` to 60 for normal use. |
+| `features.py` | Per-device feature flags. Defaults per board in `config.BOARDS[...]["features"]`; overrides in `features.json` on the device (don't overwrite it on deploy). Change with MQTT `<base>/features` `{"stepper": false}` (saves and reboots). Status lists `supported` and `features`. |
 | `lib/mqtt_as/` | Vendored MQTT client for MicroPython. |
 | `mosquitto/`, `start-mosquitto.sh` | Local Mosquitto broker in Docker on the Mac (anonymous, port 1883). Only needed for MQTT. |
 | `.venv/` | Host-side tools only (`mpremote`, `pyserial`). Not deployed. |
@@ -65,16 +67,17 @@ The same code runs on every supported board. All board differences live in one p
 There are no tests or build tooling. Deploy with `mpremote` from `.venv`, or the PyCharm MicroPython Tools plugin:
 
 ```
-# set config.BOARD first; pio_driver.py is only needed for "pio" stepping, but is harmless elsewhere
-.venv/bin/mpremote connect <port> fs cp main.py config.py credentials.py stepper.py pio_driver.py commands.py serial_console.py web.py mqtt_bridge.py index.html :
+# the board is autodetected; pio_driver.py is only needed on the Pico, but is harmless elsewhere
+.venv/bin/mpremote connect <port> fs cp main.py config.py credentials.py stepper.py pio_driver.py commands.py serial_console.py web.py mqtt_bridge.py sensors.py index.html :
 .venv/bin/mpremote connect <port> fs cp -r lib/mqtt_as :/lib/
+.venv/bin/mpremote connect <port> fs cp lib/bme280.py :/lib/
 .venv/bin/mpremote connect <port> reset
 .venv/bin/mpremote connect <port> repl     # serial console / logs
 ```
 
 - `mqtt_bridge.py` and `lib/mqtt_as/` are required for MQTT operation.
 - `main.py` runs automatically on boot. The web UI is at `http://<board-ip>:80/`, and the IP is printed on boot (`web: http://...`).
-- MQTT subscribes to `<prefix>/speed`, `<prefix>/direction`, `<prefix>/goto`, `<prefix>/start`, `<prefix>/stop`, `<prefix>/reverse` and `<prefix>/rename`. Publish commands without retain so they do not run again on reboot. It publishes retained `<prefix>/angle` updates while moving and a retained `<prefix>/status` JSON (including `name`, `ip`, `board`, `running`, `speed`, `direction`, `goto`, `angle` and `actual_rpm`) when settings or the IP change. `<prefix>/online` is retained as `1` while connected and has a retained `0` last will on disconnect. Start the broker with `./start-mosquitto.sh`.
+- MQTT subscribes to `<prefix>/speed`, `<prefix>/direction`, `<prefix>/goto`, `<prefix>/start`, `<prefix>/stop`, `<prefix>/reverse` and `<prefix>/rename`. Publish commands without retain so they do not run again on reboot. It publishes retained `<prefix>/angle` updates while moving and a retained `<prefix>/status` JSON (including `name`, `ip`, `board`, `running`, `speed`, `direction`, `goto`, `angle` and `actual_rpm`) when settings or the IP change. With the `environment` feature on it also publishes retained `<prefix>/environment` JSON, e.g. `{"sensor":"bme280","temperature":21.4,"humidity":45.2,"pressure":1013.2}` (C, %RH, hPa), once per new reading and only while connected. `<prefix>/online` is retained as `1` while connected and has a retained `0` last will on disconnect. Start the broker with `./start-mosquitto.sh`.
 
 ## Conventions
 

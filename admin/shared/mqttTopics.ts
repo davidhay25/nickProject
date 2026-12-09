@@ -1,9 +1,11 @@
-import type { DeviceStatus } from './types/fleet'
+import type { DeviceStatus, EnvironmentReading } from './types/fleet'
 
 export type StepperMessage =
   | { deviceId: string; kind: 'status'; status: DeviceStatus }
   | { deviceId: string; kind: 'angle'; angle: number }
   | { deviceId: string; kind: 'online'; online: boolean }
+  | { deviceId: string; kind: 'environment'; environment: EnvironmentReading | null }
+  | { deviceId: string; kind: 'note'; note: string }
   | { deviceId: string; kind: 'removed' }
 
 export function normalizeTopicPrefix(prefix: string): string {
@@ -16,6 +18,8 @@ export function getFleetSubscriptions(prefix: string): string[] {
     `${base}/+/status`,
     `${base}/+/angle`,
     `${base}/+/online`,
+    `${base}/+/environment`,
+    `${base}/+/note`,
   ]
 }
 
@@ -52,9 +56,19 @@ export function parseFleetMessage(
       }
 
       const raw = value as Record<string, unknown>
+      const isBoolMap = (v: unknown): v is Record<string, boolean> => (
+        !!v && typeof v === 'object' && !Array.isArray(v)
+        && Object.values(v).every(item => typeof item === 'boolean')
+      )
+      // A device with the stepper switched off omits the motor fields; use neutral defaults.
+      if (!('running' in raw)) {
+        Object.assign(raw, { running: false, speed: 0, direction: 'cw', goto: null, angle: 0 })
+      }
       if (
         typeof raw.name !== 'string'
         || typeof raw.ip !== 'string'
+        || ('features' in raw && !isBoolMap(raw.features))
+        || ('supported' in raw && (!Array.isArray(raw.supported) || !raw.supported.every(item => typeof item === 'string')))
         || typeof raw.running !== 'boolean'
         || typeof raw.speed !== 'number'
         || !Number.isFinite(raw.speed)
@@ -63,6 +77,12 @@ export function parseFleetMessage(
         || typeof raw.angle !== 'number'
         || !Number.isFinite(raw.angle)
         || ('board' in raw && typeof raw.board !== 'string')
+        || ('env_interval' in raw && (typeof raw.env_interval !== 'number' || !Number.isFinite(raw.env_interval)))
+        || ('mem_free' in raw && (typeof raw.mem_free !== 'number' || !Number.isFinite(raw.mem_free)))
+        || ('mem_total' in raw && (typeof raw.mem_total !== 'number' || !Number.isFinite(raw.mem_total)))
+        || ('mem_free_raw' in raw && (typeof raw.mem_free_raw !== 'number' || !Number.isFinite(raw.mem_free_raw)))
+        || ('flash_free' in raw && (typeof raw.flash_free !== 'number' || !Number.isFinite(raw.flash_free)))
+        || ('flash_total' in raw && (typeof raw.flash_total !== 'number' || !Number.isFinite(raw.flash_total)))
         || ('actual_rpm' in raw && (typeof raw.actual_rpm !== 'number' || !Number.isFinite(raw.actual_rpm)))
       ) {
         return null
@@ -80,8 +100,32 @@ export function parseFleetMessage(
       if (typeof raw.board === 'string') {
         status.board = raw.board
       }
+      if (typeof raw.env_interval === 'number') {
+        status.env_interval = raw.env_interval
+      }
       if (typeof raw.actual_rpm === 'number') {
         status.actual_rpm = raw.actual_rpm
+      }
+      if (typeof raw.mem_free === 'number') {
+        status.mem_free = raw.mem_free
+      }
+      if (typeof raw.mem_total === 'number') {
+        status.mem_total = raw.mem_total
+      }
+      if (typeof raw.mem_free_raw === 'number') {
+        status.mem_free_raw = raw.mem_free_raw
+      }
+      if (typeof raw.flash_free === 'number') {
+        status.flash_free = raw.flash_free
+      }
+      if (typeof raw.flash_total === 'number') {
+        status.flash_total = raw.flash_total
+      }
+      if (isBoolMap(raw.features)) {
+        status.features = raw.features
+      }
+      if (Array.isArray(raw.supported)) {
+        status.supported = raw.supported as string[]
       }
 
       return { deviceId, kind: 'status', status }
@@ -93,6 +137,36 @@ export function parseFleetMessage(
   if (leaf === 'angle') {
     const angle = Number(payload.trim())
     return payload.trim() && Number.isFinite(angle) ? { deviceId, kind: 'angle', angle } : null
+  }
+
+  if (leaf === 'environment') {
+    if (!payload.trim()) {
+      return { deviceId, kind: 'environment', environment: null }
+    }
+    try {
+      const raw = JSON.parse(payload) as Record<string, unknown>
+      const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+      if (!raw || typeof raw !== 'object' || !num(raw.temperature)) {
+        return null
+      }
+      const environment: EnvironmentReading = {
+        sensor: typeof raw.sensor === 'string' ? raw.sensor : 'unknown',
+        temperature: raw.temperature,
+      }
+      if (num(raw.humidity)) {
+        environment.humidity = raw.humidity
+      }
+      if (num(raw.pressure)) {
+        environment.pressure = raw.pressure
+      }
+      return { deviceId, kind: 'environment', environment }
+    } catch {
+      return null
+    }
+  }
+
+  if (leaf === 'note') {
+    return { deviceId, kind: 'note', note: payload }
   }
 
   if (leaf === 'online') {

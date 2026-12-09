@@ -10,6 +10,21 @@ export interface DeviceStatus {
   goto: number | null
   angle: number
   actual_rpm?: number
+  mem_free?: number
+  mem_total?: number
+  mem_free_raw?: number
+  flash_free?: number
+  flash_total?: number
+  supported?: string[]
+  env_interval?: number
+  features?: Record<string, boolean>
+}
+
+export interface EnvironmentReading {
+  sensor: string
+  temperature: number
+  humidity?: number
+  pressure?: number
 }
 
 export interface FleetDevice {
@@ -20,6 +35,9 @@ export interface FleetDevice {
   lastSeen: number
   statusAt?: number
   angleAt?: number
+  environment?: EnvironmentReading
+  environmentAt?: number
+  note?: string
 }
 
 export type FleetEvent =

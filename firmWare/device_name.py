@@ -22,7 +22,7 @@ def valid(name):
 
 def default():
     uid = machine.unique_id()
-    return "stepper-" + "".join("%02x" % b for b in uid[-3:])
+    return "Node-" + "".join("%02x" % b for b in uid[-3:])
 
 
 def save(name):

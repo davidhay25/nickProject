@@ -24,7 +24,15 @@ export function useDeviceCommands(id: MaybeRefOrGetter<string>) {
   const error = shallowRef('')
   const pending = shallowRef(false)
 
-  async function send(command: DeviceCommand): Promise<void> {
+  async function send(command: DeviceCommand, quiet = false): Promise<void> {
+    if (quiet) {
+      try {
+        await $fetch(`/api/devices/${encodeURIComponent(toValue(id))}/command`, { method: 'POST', body: command })
+      } catch {
+        // background request: don't disturb the form state
+      }
+      return
+    }
     error.value = ''
     pending.value = true
     try {
