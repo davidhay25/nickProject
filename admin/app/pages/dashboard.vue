@@ -1,0 +1,3 @@
+<template>
+  <FleetDashboard />
+</template>

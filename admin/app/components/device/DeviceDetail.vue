@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, toRef, watch } from 'vue'
 import type { DeviceCommand } from '../../../shared/commands'
+import { seriesColor } from '../../../shared/chartPalette'
 import { useDeviceCommands } from '../../composables/useDeviceCommands'
 import { useDialModel } from '../../composables/useDialModel'
 import { useFeedDownload } from '../../composables/useFeedDownload'
+import { useNodeEnvironmentHistory } from '../../composables/useEnvironmentHistory'
 import { useFeedsStore } from '../../stores/feeds'
 import { useFleetStore } from '../../stores/fleet'
 import { useSettingsStore } from '../../stores/settings'
@@ -29,15 +31,31 @@ const state = computed(() => {
   return status.value.running ? 'running' : 'stopped'
 })
 const angle = computed(() => device.value?.angle ?? status.value?.angle ?? null)
-const tab = ref<'control' | 'stepper' | 'environment' | 'messages'>('control')
+const selectedTab = ref<'control' | 'stepper' | 'environment' | 'messages' | null>(null)
 const envSupported = computed(() => status.value?.supported?.includes('environment') ?? false)
+const tab = computed({
+  get: () => selectedTab.value ?? (envSupported.value ? 'environment' : 'control'),
+  set: (value) => { selectedTab.value = value },
+})
 const envEnabled = computed(() => status.value?.features?.environment === true)
-const envHistory = computed(() => fleetStore.envHistory[props.id] ?? [])
+const envHours = ref(24)
+const nodeColor = computed(() => {
+  const index = fleetStore.sortedDevices
+    .filter(d => d.status?.supported?.includes('environment'))
+    .findIndex(d => d.id === props.id)
+  return seriesColor(Math.max(index, 0))
+})
+const envHistory = useNodeEnvironmentHistory(
+  id,
+  computed(() => status.value?.name),
+  computed(() => tab.value === 'environment'),
+  envHours,
+)
 const stepperEnabled = computed(() => status.value?.features?.stepper !== false)
 const tabs = computed(() => [
-  { key: 'control' as const, label: 'Control' },
-  ...(stepperEnabled.value ? [{ key: 'stepper' as const, label: 'Stepper' }] : []),
   ...(envSupported.value ? [{ key: 'environment' as const, label: 'Environment' }] : []),
+  ...(stepperEnabled.value ? [{ key: 'stepper' as const, label: 'Stepper' }] : []),
+  { key: 'control' as const, label: 'Control' },
   { key: 'messages' as const, label: 'Messages' },
 ])
 const commandDisabled = computed(() => commands.pending.value || device.value?.online === false)
@@ -116,6 +134,9 @@ function downloadFeed(kind: 'rx' | 'tx'): void {
         :reading="device.environment"
         :reading-at="device.environmentAt"
         :history="envHistory"
+        :hours="envHours"
+        :color="nodeColor"
+        @update:hours="envHours = $event"
       />
     </template>
 

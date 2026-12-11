@@ -4,9 +4,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=pi
+User=dhay
 WorkingDirectory=/opt/stepper-admin
-ExecStart=/usr/bin/node .output/server/index.mjs
+ExecStart=/home/dhay/.nvm/versions/node/v26.15.0/bin/node .output/server/index.mjs
 Restart=always
 RestartSec=3
 Environment=NODE_ENV=production

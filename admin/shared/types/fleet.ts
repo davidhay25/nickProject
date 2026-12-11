@@ -27,6 +27,13 @@ export interface EnvironmentReading {
   pressure?: number
 }
 
+export interface EnvironmentPoint {
+  at: number
+  temperature: number
+  humidity?: number
+  pressure?: number
+}
+
 export interface FleetDevice {
   id: string
   status?: DeviceStatus

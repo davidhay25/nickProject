@@ -1,5 +1,5 @@
 <script setup lang="ts">
-await navigateTo('/devices', { replace: true })
+await navigateTo('/dashboard', { replace: true })
 </script>
 
 <template>

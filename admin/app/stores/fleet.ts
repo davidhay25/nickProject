@@ -1,14 +1,8 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, toValue } from 'vue'
 import type { MaybeRefOrGetter } from 'vue'
-import type { BrokerConnection, FleetDevice, FleetEvent } from '../../shared/types/fleet'
-
-export interface EnvironmentPoint {
-  at: number
-  temperature: number
-  humidity?: number
-  pressure?: number
-}
+import type { BrokerConnection, EnvironmentPoint, FleetDevice, FleetEvent } from '../../shared/types/fleet'
+export type { EnvironmentPoint } from '../../shared/types/fleet'
 
 const ENV_HISTORY_MAX = 720
 import { useFeedsStore } from './feeds'
