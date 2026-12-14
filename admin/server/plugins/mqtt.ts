@@ -1,12 +1,14 @@
 import mqtt from 'mqtt'
+import type { NitroApp } from 'nitropack'
+import { defineNitroPlugin, useRuntimeConfig } from 'nitropack/runtime'
 import { getFleetSubscriptions, normalizeTopicPrefix } from '../../shared/mqttTopics'
 import { fleetState } from '../utils/fleetState'
 import { setMqttClient } from '../utils/mqttClient'
 
-export default defineNitroPlugin((nitroApp) => {
+export default defineNitroPlugin((nitroApp: NitroApp) => {
   const config = useRuntimeConfig()
-  const prefix = normalizeTopicPrefix(config.mqttTopicPrefix)
-  const client = mqtt.connect(config.mqttUrl, {
+  const prefix = normalizeTopicPrefix(String(config.mqttTopicPrefix))
+  const client = mqtt.connect(String(config.mqttUrl), {
     reconnectPeriod: 5_000,
     connectTimeout: 10_000,
     ...(config.mqttUsername ? {

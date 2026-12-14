@@ -10,6 +10,18 @@ export type DeviceCommand =
   | { cmd: 'getnote' }
   | { cmd: 'interval'; value: number }
   | { cmd: 'setnote'; value: string }
+  | { cmd: 'setZero' }
+  | { cmd: 'stepperCommand'; value: StepperCommandBody }
+
+export interface StepperCommandBody {
+  device: string
+  id: string
+  identifier: string | number
+  direction: 'cw' | 'ccw'
+  speed: number
+  degrees: number
+  position: number
+}
 
 type CommandPayload = Record<string, unknown>
 
@@ -41,7 +53,39 @@ export function validateCommand(value: unknown, maxRpm: number): DeviceCommand |
     case 'stop':
     case 'reverse':
     case 'getnote':
+    case 'setZero':
       return hasKeys(command, ['cmd']) ? { cmd: command.cmd } : 'Command has unexpected fields'
+    case 'stepperCommand': {
+      const v = command.value as Record<string, unknown> | null
+      if (!hasKeys(command, ['cmd', 'value']) || !v || typeof v !== 'object' || Array.isArray(v)) {
+        return 'Stepper command must be an object'
+      }
+      if (typeof v.device !== 'string' || !v.device.trim()) {
+        return 'Device name must be a non-empty string'
+      }
+      if (typeof v.id !== 'string' || !v.id.trim() || v.id.length > 64) {
+        return 'Id must be a non-empty string'
+      }
+      if (typeof v.identifier !== 'string' && typeof v.identifier !== 'number') {
+        return 'Identifier must be a string or number'
+      }
+      if (v.direction !== 'cw' && v.direction !== 'ccw') {
+        return 'Direction must be cw or ccw'
+      }
+      if (typeof v.speed !== 'number' || !Number.isFinite(v.speed) || v.speed < 0 || v.speed > maxRpm) {
+        return `Speed must be between 0 and ${maxRpm} RPM`
+      }
+      if (typeof v.degrees !== 'number' || !Number.isFinite(v.degrees) || v.degrees < 0) {
+        return 'Degrees must be a number >= 0'
+      }
+      if (typeof v.position !== 'number' || !Number.isFinite(v.position) || v.position < 0 || v.position > 360) {
+        return 'Position must be between 0 and 360'
+      }
+      return {
+        cmd: 'stepperCommand',
+        value: { device: v.device, id: v.id, identifier: v.identifier, direction: v.direction, speed: v.speed, degrees: v.degrees, position: v.position },
+      }
+    }
     case 'goto':
       if (!hasKeys(command, ['cmd', 'value']) || typeof command.value !== 'number' || !Number.isFinite(command.value)) {
         return 'Angle must be a finite number'
@@ -113,6 +157,9 @@ export function commandToPublish(
       return { topic: `${base}/${command.cmd}`, payload: String(command.value) }
     case 'features':
       return { topic: `${base}/features`, payload: JSON.stringify(command.value) }
+    case 'stepperCommand':
+      return { topic: `${base}/stepperCommand`, payload: JSON.stringify(command.value) }
+    case 'setZero':
     case 'start':
     case 'stop':
     case 'reverse':

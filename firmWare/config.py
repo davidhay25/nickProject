@@ -5,6 +5,7 @@ import sys
 BOARD = "pico" if sys.platform == "rp2" else "esp32"
 
 # Per-board wiring and hardware differences. Everything else below is shared.
+# All boards of the same type must have the same values for these settings.
 #   pins:        GPIO numbers wired to ULN2003 IN1..IN4, in order.
 #   stepping:    "timer" (machine.Timer callback) or "pio" (RP2 only: steps timed in
 #                hardware, unaffected by network or other work; needs consecutive pins).
@@ -12,17 +13,27 @@ BOARD = "pico" if sys.platform == "rp2" else "esp32"
 #   pio_sm:      first of the two PIO state machines used by "pio" stepping (not 3 or 7).
 #   wifi_txpower: Wi-Fi transmit power in dBm (see WIFI_TXPOWER below), or None for default.
 #   i2c:         hardware I2C bus for the environment sensor (id, sda, scl, freq).
+#   gpio:        input pins that emit events: name, gpio (number), trigger ("rising" =
+#                low->high, "falling" = high->low), stopRotation (stop the stepper).
 BOARDS = {
     # Avoid strapping pins (0, 2, 5, 12, 15), flash pins (6-11) and input-only pins (34-39).
     "esp32": {"pins": (25, 26, 27, 17), "stepping": "timer", "timer_id": 0, "wifi_txpower": 8,
               # SparkFun ESP32 Thing Plus Qwiic connector: SDA=GPIO23, SCL=GPIO22.
               "i2c": {"id": 0, "sda": 23, "scl": 22, "freq": 400000},
+
+              # Rising trigger = active high; the internal pull-down is enabled to match.
+
+              "gpio": [
+                  {"name": "input1", "gpio": 18, "trigger": "rising", "stopRotation": True},
+                  {"name": "input2", "gpio": 19, "trigger": "rising", "stopRotation": True},
+              ],
               "features": {"stepper": True, "environment": True}},
     # Raspberry Pi Pico W. Avoid GP23, GP24, GP25 and GP29 (used by the Wi-Fi chip).
     # GP10..GP13 are ordinary GPIOs; change to match your wiring.
     # The Pico always uses PIO stepping.
     "pico": {"pins": (10, 11, 12, 13), "stepping": "pio", "pio_sm": 0, "wifi_txpower": None,
              "i2c": {"id": 0, "sda": 4, "scl": 5, "freq": 400000},  # GP4/GP5: check wiring
+             "gpio": [],
              "features": {"stepper": True, "environment": False}},
 }
 if BOARD not in BOARDS:
@@ -81,6 +92,15 @@ if ENV_ENABLED:
     import sensors
     ENV_SAMPLE_INTERVAL_S = sensors.load_interval(ENV_SAMPLE_INTERVAL_S)
 ENV_LOG_TO_CONSOLE = True
+
+# GPIO input events: published (not retained) as JSON {name, state, trigger, stopRotation}
+# to <base>/event. A signal must stay stable for GPIO_DEBOUNCE_MS to count, and must return
+# to its non-trigger state before it can emit again.
+GPIO_PINS = _board.get("gpio", [])
+for _p in GPIO_PINS:
+    if _p["trigger"] not in ("rising", "falling"):
+        raise ValueError("gpio %r: trigger must be rising or falling" % _p["name"])
+GPIO_DEBOUNCE_MS = 30
 
 # Serve the device web page (needs the stepper). Off on the ESP32 to leave heap free for
 # Wi-Fi/MQTT ("WiFi Out of Memory"); set True to re-enable it there.

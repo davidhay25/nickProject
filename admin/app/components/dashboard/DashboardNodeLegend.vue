@@ -13,6 +13,7 @@ interface DashboardNode {
 const props = defineProps<{
   nodes: DashboardNode[]
   visibleIds: string[]
+  highlightedId?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -25,10 +26,9 @@ function formatValue(value: number | undefined, unit: string): string {
 </script>
 
 <template>
-  <section class="dashboard-node-legend" aria-label="Graph nodes">
-    <h2>Nodes</h2>
+  <section class="dashboard-node-legend" aria-label="Graph devices">
     <ul>
-      <li v-for="node in props.nodes" :key="node.id">
+      <li v-for="node in props.nodes" :key="node.id" :class="{ 'dashboard-node-highlighted': props.highlightedId === node.id }">
         <label class="dashboard-node-option">
           <input
             type="checkbox"
@@ -42,7 +42,6 @@ function formatValue(value: number | undefined, unit: string): string {
         <span class="dashboard-node-readings">
           <span>Temp: {{ formatValue(node.latest?.temperature, '°C') }}</span>
           <span>Humidity: {{ formatValue(node.latest?.humidity, '%RH') }}</span>
-          <span>Dew point: {{ formatValue(node.dewPoint, '°C') }}</span>
         </span>
       </li>
     </ul>

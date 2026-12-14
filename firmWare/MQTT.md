@@ -1,0 +1,140 @@
+# MQTT interface
+
+This describes everything a node's firmware publishes and accepts over MQTT, for an external system that wants to consume events from, and send commands to, a specific node.
+
+> **Keep this file up to date.** Any change to `mqtt_bridge.py` (topics, payloads, retain/QoS, availability) or to the commands in `commands.py` must update this document in the same change.
+
+## Connection
+
+| Item | Value |
+|---|---|
+| Broker | `config.MQTT_SERVER` : `config.MQTT_PORT` (1883) |
+| Auth | `credentials.MQTT_USER` / `MQTT_PASSWORD` |
+| Client ID | the device name (must be unique on the broker) |
+| Protocol | MQTT 3.1.1 via `mqtt_as`, plain TCP (no TLS) |
+| Base topic `<base>` | `<prefix>/<device name>`, i.e. `node/<device name>` (prefix `config.MQTT_TOPIC_PREFIX`) |
+
+Device name: default `Node-xxxxxx` (last 3 bytes of the chip id), stored in `device_name.txt`. It never contains `/`, `+`, `#` or whitespace. Discover nodes by subscribing to `node/+/status` or `node/+/online`.
+
+Inbound messages are polled every `config.MQTT_POLL_MS` (100 ms), so a command can take up to that long to be seen. All command subscriptions use QoS 1 and are re-established after every reconnect.
+
+## Availability
+
+| Topic | Dir | Retained | Payload |
+|---|---|---|---|
+| `<base>/online` | node → you | yes | `1` while connected, `0` (last will, QoS 0) when the connection is lost |
+
+`1` is re-published every 30 s, so a stale `0` heals itself. Treat the node as available only when this is `1`.
+
+## Published by the node (events and state)
+
+All are QoS 0. "Retained" means a new subscriber gets the last value immediately.
+
+| Topic | Retained | When | Payload |
+|---|---|---|---|
+| `<base>/status` | yes | on connect, when motor state / IP / env interval changes, and about every 30 s | JSON, see below |
+| `<base>/angle` | yes | every 1 s while the motor moves, plus once when it comes to rest | shaft angle in degrees, e.g. `123.4` (0 ≤ angle < 360, relative to power-on position). Only when stepper feature is on |
+| `<base>/environment` | yes | once per new sensor reading (every `env_interval` seconds). Only when the `environment` feature is on | JSON, see below |
+| `<base>/event` | **no** | on each GPIO input trigger. Only on boards with `gpio` pins configured | JSON, see below |
+| `<base>/note` | no | in reply to `getnote` or after `setnote` | the note text (may be empty) |
+
+Messages are dropped, not queued, while the node is offline.
+
+### `<base>/status`
+
+```json
+{"name": "Node-a1b2c3", "ip": "192.168.1.50", "board": "esp32",
+ "mem_free_raw": 91000, "mem_free": 100000, "mem_total": 120000,
+ "flash_free": 1000000, "flash_total": 2000000,
+ "supported": ["stepper", "environment"],
+ "features": {"stepper": true, "environment": true},
+ "events": ["door"],
+ "env_interval": 5,
+ "running": true, "speed": 8.0, "direction": "cw",
+ "goto": null, "angle": 123.4, "actual_rpm": 7.9}
+```
+
+- Always present: `name`, `ip`, `board` (`esp32` or `pico`), `mem_*`, `supported` (features this board can do), `features` (which are switched on).
+- `flash_free` / `flash_total`: bytes; may be absent.
+- `events`: names of the configured GPIO inputs; present only if there are any.
+- `env_interval`: seconds between sensor samples; present only with `environment` on.
+- `running`, `speed` (RPM, requested), `direction` (`cw`/`ccw`), `goto` (target degrees or `null`), `angle` (degrees), `actual_rpm` (current ramped speed): present only with `stepper` on.
+- Re-published only when `running`, `speed`, `direction`, `goto`, `ip` or `env_interval` change (so `angle`/`actual_rpm` in it can be stale; use `<base>/angle`).
+
+### `<base>/environment`
+
+```json
+{"sensor": "bme280", "temperature": 21.4, "humidity": 45.2, "pressure": 1013.2, "name": "Node-a1b2c3"}
+```
+
+Units: °C, %RH, hPa. Sensor failures simply stop new messages (nothing stale is re-sent), but the last retained one remains on the broker; check `online` and message arrival time.
+
+### `<base>/event`
+
+Not retained, so you only see events that happen while subscribed.
+
+```json
+{"name": "door", "state": "high", "trigger": "rising", "stopRotation": false, "device": "Node-a1b2c3"}
+```
+
+- `name`: configured input name (also listed in `status.events`).
+- `state`: `high` or `low`, the pin level at the trigger.
+- `trigger`: `rising` or `falling`, the configured trigger edge.
+- `stopRotation`: if true, the node also stopped the motor when this fired.
+- Inputs are debounced (`GPIO_DEBOUNCE_MS`) and fire once per trigger; the pin must return to idle before it fires again. At most 10 events are buffered between publishes.
+
+## Commands (you → node)
+
+Publish to `<base>/<leaf>`. **Do not set the retain flag** on commands (retained `rename`, `features`, `setnote` and `interval` are ignored by the node; retained motor commands would be re-run on every reconnect). Recommended QoS 1. Invalid commands are ignored and only logged on the node's serial console: there is no error reply, so confirm the effect through `status` / `angle`.
+
+### Motor (only when the `stepper` feature is on)
+
+Payload is plain text. Each command returns nothing on MQTT; watch `status` and `angle`.
+
+| Topic leaf | Payload | Effect |
+|---|---|---|
+| `speed` | RPM, e.g. `8` or `7.5`. `0..max` | Sets the speed **and starts** the motor. Values above `config.MAX_RPM` (15) are capped; negative is rejected |
+| `direction` | `cw` / `ccw` (also `1`, `-1`, `+`, `-`, `fwd`, `forward`, `rev`, `reverse`, `back`, `backward`) | Sets the direction; takes effect immediately, ramping through zero if running |
+| `reverse` | any/empty | Flips the direction |
+| `start` | any/empty | Starts at the current speed setting (a speed of 0 means it will not move) |
+| `stop` | any/empty | Ramps to a stop; also cancels any goto in progress |
+| `goto` | degrees, e.g. `90` | Moves the shortest way to that angle (value taken modulo 360, angle is relative to power-on position), then continues with the previous running/speed/direction settings |
+
+Speed changes ramp at `ACCEL_RPM_S` (20 RPM/s) from a `START_RPM` (2 RPM) jump. There is no homing, so angles are relative to where the shaft was at power-on.
+
+### Device management (always available)
+
+| Topic leaf | Payload | Effect |
+|---|---|---|
+| `rename` | new name (plain text, no `/ + #` or whitespace) | Saves the name, clears this node's retained topics (`status`, `angle`, `environment`, `online`) and **reboots**. The node then reappears under `node/<new name>/...`. Invalid names are ignored |
+| `features` | JSON object of booleans, e.g. `{"stepper": false}`. Names must be in `status.supported` | Saves the flags and **reboots** (also clears retained topics). No-op if nothing changes. Invalid input ignored |
+| `getnote` | any/empty | Node publishes the stored note to `<base>/note` |
+| `setnote` | text, up to 1024 bytes | Saves the note and publishes it to `<base>/note` as confirmation. Too long: ignored |
+| `interval` | seconds, integer 1–86400 (only with `environment` on) | Sets and persists the sensor sampling interval. Reflected in `status.env_interval` |
+
+After a reboot the node reconnects, re-subscribes, and republishes `online` and `status`.
+
+## Quick examples
+
+```sh
+# watch everything from one node
+mosquitto_sub -h <broker> -t 'node/Node-a1b2c3/#' -v
+
+# spin at 8 RPM counter-clockwise, then go to 90 degrees, then stop
+mosquitto_pub -h <broker> -t node/Node-a1b2c3/direction -m ccw
+mosquitto_pub -h <broker> -t node/Node-a1b2c3/speed -m 8
+mosquitto_pub -h <broker> -t node/Node-a1b2c3/goto -m 90
+mosquitto_pub -h <broker> -t node/Node-a1b2c3/stop -m ''
+
+# sample the environment sensor every minute
+mosquitto_pub -h <broker> -t node/Node-a1b2c3/interval -m 60
+
+# disable the stepper (node reboots)
+mosquitto_pub -h <broker> -t node/Node-a1b2c3/features -m '{"stepper": false}'
+```
+
+## Behaviour notes
+
+- The motor commands go through the same parser as the serial console and web page, so state changed from any of them shows up in `status`.
+- Only features that are on are subscribed/published: the motor topics require `stepper`, `interval`/`environment` require `environment`.
+- The firmware keeps one connection per node; the broker is not secured beyond username/password.

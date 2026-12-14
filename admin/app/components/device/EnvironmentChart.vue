@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { buildGappedPath } from '../../../shared/chartPath'
 import type { EnvironmentPoint } from '../../stores/fleet'
 
 const props = defineProps<{
@@ -48,7 +49,7 @@ const chart = computed(() => {
       return { x: x(at), label: new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
     }),
     dots: data.map(d => ({ at: d.at, v: d.v, x: x(d.at), y: y(d.v) })),
-    path: data.map((d, i) => `${i ? 'L' : 'M'}${x(d.at).toFixed(1)},${y(d.v).toFixed(1)}`).join(' '),
+    path: buildGappedPath(data.map(d => ({ at: d.at, x: x(d.at), y: y(d.v) }))),
     last: { x: x(data[data.length - 1]!.at), y: y(data[data.length - 1]!.v) },
     from: new Date(t0).toLocaleTimeString(),
     to: new Date(data[data.length - 1]!.at).toLocaleTimeString(),

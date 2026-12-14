@@ -31,7 +31,7 @@ const state = computed(() => {
   return status.value.running ? 'running' : 'stopped'
 })
 const angle = computed(() => device.value?.angle ?? status.value?.angle ?? null)
-const selectedTab = ref<'control' | 'stepper' | 'environment' | 'messages' | null>(null)
+const selectedTab = ref<'control' | 'stepper' | 'command' | 'environment' | 'messages' | null>(null)
 const envSupported = computed(() => status.value?.supported?.includes('environment') ?? false)
 const tab = computed({
   get: () => selectedTab.value ?? (envSupported.value ? 'environment' : 'control'),
@@ -55,7 +55,8 @@ const stepperEnabled = computed(() => status.value?.features?.stepper !== false)
 const tabs = computed(() => [
   ...(envSupported.value ? [{ key: 'environment' as const, label: 'Environment' }] : []),
   ...(stepperEnabled.value ? [{ key: 'stepper' as const, label: 'Stepper' }] : []),
-  { key: 'control' as const, label: 'Control' },
+  ...(stepperEnabled.value ? [{ key: 'command' as const, label: 'Command' }] : []),
+  { key: 'control' as const, label: 'Configuration' },
   { key: 'messages' as const, label: 'Messages' },
 ])
 const commandDisabled = computed(() => commands.pending.value || device.value?.online === false)
@@ -127,12 +128,13 @@ function downloadFeed(kind: 'rx' | 'tx'): void {
       </button>
     </div>
 
+    <DeviceEvents v-if="status.events?.length" :events="status.events" :entries="rxEntries" />
+
     <template v-if="tab === 'environment'">
       <DeviceEnvironment
         :enabled="envEnabled"
         :supported="envSupported"
         :reading="device.environment"
-        :reading-at="device.environmentAt"
         :history="envHistory"
         :hours="envHours"
         :color="nodeColor"
@@ -151,6 +153,20 @@ function downloadFeed(kind: 'rx' | 'tx'): void {
         <DirectionToggle :direction="status.direction" :disabled="commandDisabled" @change="send({ cmd: 'direction', value: $event })" />
         <RunToggle :running="status.running" :disabled="commandDisabled" @change="send({ cmd: $event })" />
         <GotoForm :disabled="commandDisabled" @submit="send({ cmd: 'goto', value: $event })" />
+        <DeviceErrorLine :message="errorMessage" />
+      </div>
+    </div>
+
+    <div v-if="tab === 'command' && stepperEnabled">
+      <div class="device-controls">
+        <StepperCommandForm
+          :device-name="status?.name ?? props.id"
+          :disabled="commandDisabled"
+          :response="device.stepperResponse"
+          :response-at="device.stepperResponseAt"
+          @send="send({ cmd: 'stepperCommand', value: $event })"
+          @set-zero="send({ cmd: 'setZero' })"
+        />
         <DeviceErrorLine :message="errorMessage" />
       </div>
     </div>
@@ -176,6 +192,9 @@ function downloadFeed(kind: 'rx' | 'tx'): void {
             @interval="send({ cmd: 'interval', value: $event })"
           />
         </div>
+        <p v-if="envSupported && envEnabled && device.environment?.sensor" class="muted" style="margin: 0">
+          Sensor: {{ device.environment.sensor }}
+        </p>
         <NoteForm
           :note="device.note"
           :disabled="commandDisabled"

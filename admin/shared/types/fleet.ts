@@ -17,6 +17,7 @@ export interface DeviceStatus {
   flash_total?: number
   supported?: string[]
   env_interval?: number
+  events?: string[]
   features?: Record<string, boolean>
 }
 
@@ -34,6 +35,16 @@ export interface EnvironmentPoint {
   pressure?: number
 }
 
+export interface StepperResponse {
+  id?: string
+  identifier?: string | number
+  direction?: 'cw' | 'ccw'
+  speed?: number
+  degrees?: number
+  position?: number
+  outcome: 'completed' | 'interrupted'
+}
+
 export interface FleetDevice {
   id: string
   status?: DeviceStatus
@@ -45,6 +56,8 @@ export interface FleetDevice {
   environment?: EnvironmentReading
   environmentAt?: number
   note?: string
+  stepperResponse?: StepperResponse
+  stepperResponseAt?: number
 }
 
 export type FleetEvent =

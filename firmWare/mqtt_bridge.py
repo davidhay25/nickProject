@@ -46,7 +46,7 @@ async def _subscribe_on_up(client):
     while True:
         await client.up.wait()
         client.up.clear()
-        leaves = (list(TOPIC_COMMANDS) if config.STEPPER_ENABLED else []) + ["rename", "features", "getnote", "setnote"]
+        leaves = (list(TOPIC_COMMANDS) + ["setZero", "stepperCommand"] if config.STEPPER_ENABLED else []) + ["rename", "features", "getnote", "setnote"]
         if config.ENV_ENABLED:
             leaves.append("interval")
         for leaf in leaves:
@@ -103,12 +103,69 @@ async def _handle_messages(client, motor):
             if client.isconnected():
                 await client.publish(config.MQTT_BASE_TOPIC + "/note", notes.load(), retain=False, qos=0)
             continue
+        if leaf == "setZero":
+            if motor and not retained:
+                motor.set_zero()
+                print("mqtt setZero -> angle %.1f" % motor.angle)
+            continue
+        if leaf == "stepperCommand":
+            if motor and not retained:
+                asyncio.create_task(_run_stepper_command(client, motor, msg))
+            continue
         cmd = TOPIC_COMMANDS.get(leaf) if motor else None
         if cmd is None:
             continue
         payload = msg.decode().strip()
         reply = handle(motor, "%s %s" % (cmd, payload))
         print("mqtt %s=%s -> %s" % (leaf, payload, reply))
+
+
+_cmd_token = [0]
+
+
+def _trips():
+    if not config.GPIO_PINS:
+        return 0
+    import gpio_inputs
+    return gpio_inputs.trips
+
+
+async def _run_stepper_command(client, motor, msg):
+    # Runs one stepperCommand, then publishes stepperCommandResponse when it completes or is
+    # interrupted (any gpio switch trips, or a stop/newer command supersedes it).
+    try:
+        cmd = json.loads(msg)
+        if cmd.get("device") != config.DEVICE_NAME:
+            print("mqtt stepperCommand for %r ignored (this is %r)" % (cmd.get("device"), config.DEVICE_NAME))
+            return
+        direction = {"cw": 1, "ccw": -1}[str(cmd["direction"]).lower()]
+        speed = float(cmd.get("speed") or 0)
+        degrees = float(cmd.get("degrees") or 0)
+        position = cmd.get("position")
+        if speed < 0 or (not degrees and not position and position != 0):
+            raise ValueError("need degrees or position")
+    except (ValueError, KeyError, TypeError) as e:
+        print("mqtt stepperCommand %r ignored: %s" % (msg, e))
+        return
+    # Non-zero degrees wins; otherwise position (absent/0 means 0, the unset default).
+    _cmd_token[0] += 1
+    token = _cmd_token[0]
+    trips = _trips()
+    target = motor.move(speed, direction, degrees or None, None if degrees else (position or 0))
+    interrupted = False
+    while motor._goto is not None:
+        if _trips() != trips or token != _cmd_token[0]:
+            interrupted = True
+            break
+        await asyncio.sleep_ms(20)
+    if interrupted and token == _cmd_token[0]:
+        motor.stop()
+    elif not interrupted and motor.position != target:
+        interrupted = True  # cancelled by stop()
+    cmd["outcome"] = "interrupted" if interrupted else "completed"
+    cmd["position"] = round(motor.angle, 1)
+    if client.isconnected():
+        await client.publish(config.MQTT_BASE_TOPIC + "/stepperCommandResponse", json.dumps(cmd), retain=False, qos=1)
 
 
 async def _publish_angle(client, motor):
@@ -136,6 +193,19 @@ async def _publish_environment(client, interval_s=1):
             data["name"] = config.DEVICE_NAME
             await client.publish(topic, json.dumps(data), retain=True, qos=0)
         await asyncio.sleep(interval_s)
+
+
+async def _publish_events(client):
+    import gpio_inputs
+    topic = config.MQTT_BASE_TOPIC + "/event"
+    while True:
+        while gpio_inputs.pending:
+            ev = gpio_inputs.pending.pop(0)
+            ev["device"] = config.DEVICE_NAME
+            # Dropped while offline rather than delivered late.
+            if client.isconnected():
+                await client.publish(topic, json.dumps(ev), retain=False, qos=0)
+        await asyncio.sleep_ms(50)
 
 
 async def _publish_status(client, motor, interval_s=1):
@@ -170,6 +240,8 @@ async def _publish_status(client, motor, interval_s=1):
             except OSError:
                 pass
             doc.update(extra)
+            if config.GPIO_PINS:
+                doc["events"] = [p["name"] for p in config.GPIO_PINS]
             if config.ENV_ENABLED:
                 doc["env_interval"] = config.ENV_SAMPLE_INTERVAL_S
             if st:
@@ -217,4 +289,6 @@ async def mqtt_bridge(motor):
         asyncio.create_task(_publish_angle(client, motor))
     if config.ENV_ENABLED:
         asyncio.create_task(_publish_environment(client))
+    if config.GPIO_PINS:
+        asyncio.create_task(_publish_events(client))
     asyncio.create_task(_publish_status(client, motor))

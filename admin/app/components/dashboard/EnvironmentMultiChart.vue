@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { comfortBandsInRange, dewPoint } from '../../../shared/dewPoint'
+import { buildGappedPath } from '../../../shared/chartPath'
 import type { EnvironmentPoint } from '../../../shared/types/fleet'
 
 interface ChartSeries {
@@ -109,7 +110,7 @@ const chart = computed(() => {
         label: series.label,
         color: series.color,
         points,
-        path: points.map((point, index) => `${index ? 'L' : 'M'}${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' '),
+        path: buildGappedPath(points),
         last: points[points.length - 1]!,
       }
     })
@@ -129,7 +130,15 @@ const chart = computed(() => {
   }
 })
 
+const emit = defineEmits<{
+  hover: [id: string | null]
+}>()
+
 const hover = ref<(ChartPoint & { px: number, py: number }) | null>(null)
+
+watch(() => hover.value?.id ?? null, id => emit('hover', id))
+
+onBeforeUnmount(() => emit('hover', null))
 
 function onMove(event: MouseEvent): void {
   const dots = chart.value?.dots

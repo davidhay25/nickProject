@@ -36,6 +36,9 @@ async def main(motor):
     if config.ENV_ENABLED:
         from sensors import environment_task
         asyncio.create_task(environment_task())
+    if config.GPIO_PINS:
+        from gpio_inputs import gpio_task
+        asyncio.create_task(gpio_task(motor))
     # mqtt_as manages Wi-Fi and reconnects the broker connection.
     asyncio.create_task(mqtt_bridge(motor))
     if config.WEB_ENABLED and motor:

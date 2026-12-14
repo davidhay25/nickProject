@@ -300,6 +300,51 @@ button {
   text-align: right;
 }
 
+.stepper-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  align-items: start;
+}
+
+.stepper-json-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.stepper-json-row pre {
+  overflow-x: auto;
+}
+
+.stepper-col {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.stepper-col .control-form,
+.control-form.stepper-col {
+  display: grid;
+  border-top: 0;
+  padding-top: 0;
+}
+
+.control-form select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #aeb4bb;
+  border-radius: 0.4rem;
+  font: inherit;
+}
+
+.stepper-col .control-form input,
+.control-form.stepper-col input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
 .control-form input {
   min-height: 2.5rem;
   padding: 0.45rem 0.6rem;
@@ -509,8 +554,8 @@ button {
 }
 
 .dashboard-node-legend ul {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.5rem 1rem;
   margin: 0;
   padding: 0;
@@ -520,6 +565,18 @@ button {
 .dashboard-node-legend li {
   display: grid;
   gap: 0.2rem;
+  min-width: 0;
+}
+
+.dashboard-node-legend li {
+  padding: 0.25rem 0.4rem;
+  transition: background-color 0.1s, box-shadow 0.1s;
+}
+
+.dashboard-node-legend li.dashboard-node-highlighted {
+  background-color: rgba(128, 128, 128, 0.2);
+  box-shadow: 0 0 0 2px currentColor;
+  border-radius: 4px;
 }
 
 .dashboard-node-option {

@@ -25,7 +25,16 @@ describe('fleet MQTT topics', () => {
       'node/+/online',
       'node/+/environment',
       'node/+/note',
+      'node/+/event',
+      'node/+/stepperCommandResponse',
     ])
+  })
+
+  it('parses GPIO event messages', () => {
+    expect(parseFleetMessage('node/a/event', '{"name":"door","state":"high"}', 'node')).toEqual({
+      deviceId: 'a', kind: 'event', name: 'door', state: 'high',
+    })
+    expect(parseFleetMessage('node/a/event', 'junk', 'node')).toBeNull()
   })
 
   it('parses note messages, including an empty note', () => {

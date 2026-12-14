@@ -127,6 +127,11 @@ export function createFleetState(feedMax = 100, now: () => number = Date.now): F
         }
       } else if (message.kind === 'note') {
         device.note = message.note
+      } else if (message.kind === 'stepperResponse') {
+        device.stepperResponse = message.response
+        device.stepperResponseAt = timestamp
+      } else if (message.kind === 'event') {
+        // Events only appear in the message feed; they do not change device state.
       } else if (message.kind === 'angle') {
         device.angle = message.angle
         device.angleAt = timestamp

@@ -81,6 +81,8 @@ There are no tests or build tooling. Deploy with `mpremote` from `.venv`, or the
 
 ## Conventions
 
+- `MQTT.md` documents every MQTT topic and payload for external consumers. Update it in the same change whenever MQTT behaviour changes (`mqtt_bridge.py`, `commands.py`, status/event/environment payloads).
+
 - The code is MicroPython. Use only modules available on the board (`machine`, `network`, `asyncio`, `time.ticks_*`, ...) and keep it small and allocation-light.
 - Host-side files (`.venv`, `mosquitto/`, `start-mosquitto.sh`, `.idea`) must not be copied to the board.
 - Keep config values in `config.py` and secrets in `credentials.py`.

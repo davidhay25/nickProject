@@ -115,11 +115,37 @@ class Stepper:
         self._wake = asyncio.Event()
         self._goto = None      # absolute step position of a pending goto
         self._goto_angle = None
+        self._goto_rpm = None  # speed override for the current goto/move
+        self._zero = 0         # driver position that counts as angle 0
 
     @property
     def position(self):
         """Steps since boot."""
         return self.driver.position
+
+    def set_zero(self):
+        """Make the current shaft position angle 0. Cancels any move in progress."""
+        self.stop()
+        self._zero = self.position
+
+    def move(self, rpm, direction, degrees=None, position=None):
+        """Move `degrees` in `direction` (+1/-1), or to angle `position` going that way.
+
+        Returns the absolute step target. Interrupt with stop().
+        """
+        spr = self.steps_per_rev
+        pos = self.position
+        if degrees:
+            delta = direction * round(float(degrees) * spr / 360)
+        else:
+            want = round((float(position) % 360) * spr / 360)
+            delta = direction * ((direction * (want - (pos - self._zero))) % spr)
+        self._goto_angle = ((pos + delta - self._zero) % spr) * 360.0 / spr
+        self._goto = pos + delta
+        self._goto_rpm = min(float(rpm), self.max_rpm) if rpm else None
+        self.driver.set_limit(self._goto)
+        self._wake.set()
+        return self._goto
 
     # --- control API -------------------------------------------------------
 
@@ -128,10 +154,11 @@ class Stepper:
         angle = float(angle) % 360
         spr = self.steps_per_rev
         pos = self.position  # read once: the driver can change it mid-calculation
-        delta = (round(angle * spr / 360) - pos) % spr
+        delta = (round(angle * spr / 360) - (pos - self._zero)) % spr
         if delta > spr // 2:
             delta -= spr
         self._goto_angle = angle
+        self._goto_rpm = None
         self._goto = pos + delta
         self.driver.set_limit(self._goto)
         self._wake.set()
@@ -163,6 +190,7 @@ class Stepper:
         self.running = False
         self._goto = None      # stop also cancels a goto in progress
         self._goto_angle = None
+        self._goto_rpm = None
         self.driver.set_limit(None)
         self._wake.set()
 
@@ -173,7 +201,7 @@ class Stepper:
     @property
     def angle(self):
         """Shaft angle in degrees, 0 <= angle < 360, relative to power-on position."""
-        return (self.position % self.steps_per_rev) * 360.0 / self.steps_per_rev
+        return ((self.position - self._zero) % self.steps_per_rev) * 360.0 / self.steps_per_rev
 
     def status(self):
         return {
@@ -194,7 +222,7 @@ class Stepper:
             # Fastest speed from which we can still decelerate to a stop at the
             # target: v^2 = 2*a*d, which in RPM and revolutions is v = sqrt(120*a*d).
             remaining = self._goto - self.position
-            v = min(self.goto_rpm, (120 * self.accel * abs(remaining) / self.steps_per_rev) ** 0.5)
+            v = min(self._goto_rpm or self.goto_rpm, (120 * self.accel * abs(remaining) / self.steps_per_rev) ** 0.5)
             return v if remaining > 0 else -v
         return self.speed * self.direction if self.running else 0.0
 
@@ -214,6 +242,7 @@ class Stepper:
                 self.driver.set_limit(None)
                 self._rpm = 0.0
                 self._goto = None
+                self._goto_rpm = None
                 print("goto: reached %.1f" % self.angle)
 
             target = self._target()

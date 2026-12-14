@@ -7,7 +7,8 @@ import { useFleetStore } from '../../stores/fleet'
 
 const fleetStore = useFleetStore()
 const environmentDevices = computed(() => fleetStore.sortedDevices.filter(
-  device => device.status?.supported?.includes('environment'),
+  device => device.status?.supported?.includes('environment')
+    && device.status?.features?.environment === true,
 ))
 const hourOptions = [1, 3, 6, 12, 24]
 const hours = ref(24)
@@ -38,6 +39,7 @@ watch(() => environmentDevices.value.map(device => device.id), ids => {
 
 const visibleSeries = computed(() => allSeries.value.filter(series => visibleNodeIds.value.has(series.id)))
 const visibleIds = computed(() => [...visibleNodeIds.value])
+const highlightedId = ref<string | null>(null)
 
 function toggleNode(id: string): void {
   const next = new Set(visibleNodeIds.value)
@@ -81,10 +83,10 @@ const latestReadings = computed(() => allSeries.value.map(series => {
         </button>
       </div>
     </div>
-    <DashboardNodeLegend :nodes="latestReadings" :visible-ids="visibleIds" @toggle="toggleNode" />
-    <EnvironmentMultiChart title="Temperature" unit="°C" field="temperature" :series="visibleSeries" :hours="hours" />
-    <EnvironmentMultiChart title="Humidity" unit="%RH" field="humidity" :series="visibleSeries" :hours="hours" />
-    <EnvironmentMultiChart title="Dew point" unit="°C" field="dewPoint" :series="visibleSeries" :hours="hours" comfort-bands />
+    <DashboardNodeLegend :nodes="latestReadings" :visible-ids="visibleIds" :highlighted-id="highlightedId" @toggle="toggleNode" />
+    <EnvironmentMultiChart title="Temperature" unit="°C" field="temperature" :series="visibleSeries" :hours="hours" @hover="highlightedId = $event" />
+    <EnvironmentMultiChart title="Humidity" unit="%RH" field="humidity" :series="visibleSeries" :hours="hours" @hover="highlightedId = $event" />
+    <EnvironmentMultiChart title="Dew point" unit="°C" field="dewPoint" :series="visibleSeries" :hours="hours" comfort-bands @hover="highlightedId = $event" />
   </section>
 </template>
 

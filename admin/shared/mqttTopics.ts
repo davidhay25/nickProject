@@ -1,4 +1,4 @@
-import type { DeviceStatus, EnvironmentReading } from './types/fleet'
+import type { DeviceStatus, EnvironmentReading, StepperResponse } from './types/fleet'
 
 export type StepperMessage =
   | { deviceId: string; kind: 'status'; status: DeviceStatus }
@@ -6,6 +6,8 @@ export type StepperMessage =
   | { deviceId: string; kind: 'online'; online: boolean }
   | { deviceId: string; kind: 'environment'; environment: EnvironmentReading | null }
   | { deviceId: string; kind: 'note'; note: string }
+  | { deviceId: string; kind: 'event'; name: string; state: string }
+  | { deviceId: string; kind: 'stepperResponse'; response: StepperResponse }
   | { deviceId: string; kind: 'removed' }
 
 export function normalizeTopicPrefix(prefix: string): string {
@@ -20,6 +22,8 @@ export function getFleetSubscriptions(prefix: string): string[] {
     `${base}/+/online`,
     `${base}/+/environment`,
     `${base}/+/note`,
+    `${base}/+/event`,
+    `${base}/+/stepperCommandResponse`,
   ]
 }
 
@@ -76,6 +80,7 @@ export function parseFleetMessage(
         || (raw.goto !== null && (typeof raw.goto !== 'number' || !Number.isFinite(raw.goto)))
         || typeof raw.angle !== 'number'
         || !Number.isFinite(raw.angle)
+        || ('events' in raw && (!Array.isArray(raw.events) || !raw.events.every(item => typeof item === 'string')))
         || ('board' in raw && typeof raw.board !== 'string')
         || ('env_interval' in raw && (typeof raw.env_interval !== 'number' || !Number.isFinite(raw.env_interval)))
         || ('mem_free' in raw && (typeof raw.mem_free !== 'number' || !Number.isFinite(raw.mem_free)))
@@ -120,6 +125,9 @@ export function parseFleetMessage(
       }
       if (typeof raw.flash_total === 'number') {
         status.flash_total = raw.flash_total
+      }
+      if (Array.isArray(raw.events)) {
+        status.events = raw.events as string[]
       }
       if (isBoolMap(raw.features)) {
         status.features = raw.features
@@ -167,6 +175,30 @@ export function parseFleetMessage(
 
   if (leaf === 'note') {
     return { deviceId, kind: 'note', note: payload }
+  }
+
+  if (leaf === 'event') {
+    try {
+      const raw = JSON.parse(payload) as Record<string, unknown>
+      if (!raw || typeof raw !== 'object' || typeof raw.name !== 'string' || typeof raw.state !== 'string') {
+        return null
+      }
+      return { deviceId, kind: 'event', name: raw.name, state: raw.state }
+    } catch {
+      return null
+    }
+  }
+
+  if (leaf === 'stepperCommandResponse') {
+    try {
+      const raw = JSON.parse(payload) as Record<string, unknown>
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw) || (raw.outcome !== 'completed' && raw.outcome !== 'interrupted')) {
+        return null
+      }
+      return { deviceId, kind: 'stepperResponse', response: { ...raw, outcome: raw.outcome } as StepperResponse }
+    } catch {
+      return null
+    }
   }
 
   if (leaf === 'online') {
