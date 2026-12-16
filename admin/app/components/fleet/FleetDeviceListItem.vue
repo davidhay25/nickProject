@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { stepperSummary } from '../../../shared/stepperSummary'
 import type { FleetDevice } from '../../../shared/types/fleet'
 
 const props = defineProps<{
@@ -8,6 +9,7 @@ const props = defineProps<{
 }>()
 
 const name = computed(() => props.device.status?.name ?? props.device.id)
+const summary = computed(() => stepperSummary(props.device.steppers))
 const onlineLabel = computed(() => (
   props.device.online === null ? 'Unknown' : props.device.online ? 'Online' : 'Offline'
 ))
@@ -24,6 +26,6 @@ const onlineClass = computed(() => (
     :aria-current="selected ? 'page' : undefined"
   >
     <span class="status-dot" :class="onlineClass" :aria-label="onlineLabel" role="img" />
-    <span>{{ name }}</span>
+    <span>{{ name }}<small v-if="summary" class="muted" style="display: block">{{ summary }}</small></span>
   </NuxtLink>
 </template>

@@ -44,4 +44,3 @@ firmWare/.venv/bin/mpremote connect /dev/cu.usbmodem1101 reset
 ## Notes / follow-ups
 - Not tested by hand in a browser: the dial animation, the controls and downloading the feeds.
 - `firmWare/config.py` now autodetects the board, so it is safe to copy to the Pico.
-- `firmWare/mosquitto/data/mosquitto.db` was already modified before this work started. It is the broker's data file.

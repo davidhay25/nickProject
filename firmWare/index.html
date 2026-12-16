@@ -12,6 +12,9 @@ h1{font-size:1.4em;display:flex;align-items:baseline;gap:.6em}
 #conn{font-size:.55em;font-weight:normal;color:#c33}
 #conn.up{color:#2a6}
 h2{font-size:1.05em;display:flex;align-items:center;gap:.5em;margin:1.2em 0 .4em}
+.card{border:1px solid #ccc;border-radius:8px;padding:0 .8em .4em;margin:1em 0}
+.card h3{font-size:1.05em;margin:.7em 0 .2em}
+.limitnote{color:#c33;font-weight:600;min-height:1.2em}
 h2 span{flex:1}
 h2 button{flex:none;padding:.2em .6em;font-size:.8em}
 h2 label{font-size:.8em;font-weight:normal}
@@ -31,41 +34,48 @@ td:last-child{text-align:right;font-variant-numeric:tabular-nums}
 <body>
 <h1><span id="name">%DEVICE_NAME%</span> <span id="board">%BOARD%</span> <span id="conn">disconnected</span></h1>
 
-<svg viewBox="-70 -60 140 120" width="233" height="200" style="display:block;margin:auto">
-  <circle r="44" fill="none" stroke="#bbb" stroke-width="2"/>
-  <g id="ticks" stroke="#999"></g>
-  <g font-size="8" font-weight="bold" fill="#555" text-anchor="middle" dominant-baseline="central">
-    <text y="-52">0</text><text x="48" text-anchor="start">90</text>
-    <text y="52">180</text><text x="-48" text-anchor="end">270</text>
-  </g>
-  <line id="tgt" x2="0" y2="-44" stroke="#c80" stroke-width="2" stroke-dasharray="3 3" visibility="hidden"/>
-  <line id="hand" x2="0" y2="-38" stroke="#2a6" stroke-width="4" stroke-linecap="round"/>
-  <circle r="4" fill="#222"/>
-</svg>
+<!-- One card per motor is built from this template when the first status arrives. -->
+<div id="cards"></div>
+<template id="tpl">
+<section class="card">
+  <h3 class="mname"></h3>
+  <svg viewBox="-70 -60 140 120" width="233" height="200" style="display:block;margin:auto">
+    <circle r="44" fill="none" stroke="#bbb" stroke-width="2"/>
+    <g class="ticks" stroke="#999"></g>
+    <g font-size="8" font-weight="bold" fill="#555" text-anchor="middle" dominant-baseline="central">
+      <text y="-52">0</text><text x="48" text-anchor="start">90</text>
+      <text y="52">180</text><text x="-48" text-anchor="end">270</text>
+    </g>
+    <line class="tgt" x2="0" y2="-44" stroke="#c80" stroke-width="2" stroke-dasharray="3 3" visibility="hidden"/>
+    <line class="hand" x2="0" y2="-38" stroke="#2a6" stroke-width="4" stroke-linecap="round"/>
+    <circle r="4" fill="#222"/>
+  </svg>
+  <table>
+    <tr><td>Angle</td><td class="angle">-</td></tr>
+    <tr><td>Actual RPM</td><td class="rpm">-</td></tr>
+    <tr><td>State</td><td class="state">-</td></tr>
+  </table>
+  <div class="row">
+    <input class="speed" type="range" min="0" max="%MAX_RPM%" step="0.5">
+    <span class="sv"></span>&nbsp;rpm
+  </div>
+  <div class="row">
+    <button class="cw">Forward</button>
+    <button class="ccw">Backward</button>
+  </div>
+  <div class="row">
+    <button class="start">Start</button>
+    <button class="stop">Stop</button>
+  </div>
+  <div class="row">
+    <input class="ga" type="number" min="0" max="359.9" step="0.1" placeholder="angle (0 = top)"
+     style="flex:1;padding:.6em;font-size:1em">
+    <button class="go">Move to angle</button>
+  </div>
+  <div class="limitnote"></div>
+</section>
+</template>
 
-<table>
-  <tr><td>Angle</td><td id="angle">-</td></tr>
-  <tr><td>Actual RPM</td><td id="rpm">-</td></tr>
-  <tr><td>State</td><td id="state">-</td></tr>
-</table>
-
-<div class="row">
-  <input id="speed" type="range" min="0" max="%MAX_RPM%" step="0.5">
-  <span id="sv"></span>&nbsp;rpm
-</div>
-<div class="row">
-  <button id="cw" onclick="cmd('dir cw')">Forward</button>
-  <button id="ccw" onclick="cmd('dir ccw')">Backward</button>
-</div>
-<div class="row">
-  <button id="start" onclick="cmd('start')">Start</button>
-  <button id="stop" onclick="cmd('stop')">Stop</button>
-</div>
-<div class="row">
-  <input id="ga" type="number" min="0" max="359.9" step="0.1" placeholder="angle (0 = top)"
-   style="flex:1;padding:.6em;font-size:1em" onkeydown="if(event.key=='Enter')go()">
-  <button onclick="go()">Move to angle</button>
-</div>
 <div class="row">
   <input id="nn" type="text" placeholder="new device name" autocapitalize="off"
    style="flex:1;padding:.6em;font-size:1em" onkeydown="if(event.key=='Enter')rename()">
@@ -90,15 +100,18 @@ td:last-child{text-align:right;font-variant-numeric:tabular-nums}
 <script>
 const $=id=>document.getElementById(id);
 const FEED_MAX=100;
-let ws,dragging=false,retry=500;
+let ws,retry=500;
+const cards={};  // motor name -> {el, last, shown, travel, dragging}
 
 // Dial ticks: long at 0/90/180/270, short every 30 degrees in between.
-for(let a=0;a<360;a+=30){
-  const l=document.createElementNS('http://www.w3.org/2000/svg','line');
-  const card=a%90==0;
-  l.setAttribute('y1',card?-36:-40);l.setAttribute('y2',-44);
-  l.setAttribute('stroke-width',card?2.5:1);l.setAttribute('transform','rotate('+a+')');
-  $('ticks').appendChild(l);
+function addTicks(g){
+  for(let a=0;a<360;a+=30){
+    const l=document.createElementNS('http://www.w3.org/2000/svg','line');
+    const major=a%90==0;
+    l.setAttribute('y1',major?-36:-40);l.setAttribute('y2',-44);
+    l.setAttribute('stroke-width',major?2.5:1);l.setAttribute('transform','rotate('+a+')');
+    g.appendChild(l);
+  }
 }
 
 // A message feed: shows the latest FEED_MAX entries and can save them as JSON.
@@ -139,7 +152,7 @@ const RAMP_MS=20;               // the board's ramp update interval
 const EXTRAPOLATE_MAX_MS=2000;  // stop guessing if updates stop arriving
 const EASE_MS=150;              // how quickly the hand catches up with the estimate
 const HOLD_DEG=5;               // smaller corrections never wind the hand backwards
-let last=null,shown=null,prevFrame=0,travel=0;
+let prevFrame=0;
 function simulate(st,ms){
   let ang=st.angle,rpm=st.actual_rpm;
   let rem=st.goto===null?null:((st.goto-st.angle)%360+540)%360-180;  // degrees to go
@@ -167,39 +180,64 @@ function simulate(st,ms){
   return ang;
 }
 function frame(now){
-  if(last){
-    const dt=Math.min(now-last.t,EXTRAPOLATE_MAX_MS);
-    const target=simulate(last,dt);
+  for(const name in cards){
+    const c=cards[name];
+    if(!c.last)continue;
+    const dt=Math.min(now-c.last.t,EXTRAPOLATE_MAX_MS);
+    const target=simulate(c.last,dt);
     // Which way the motor is turning right now, according to the model.
-    const moving=Math.sign(Math.round((target-simulate(last,Math.max(0,dt-50)))*100));
-    if(moving)travel=moving;
-    if(shown===null)shown=target;
-    const diff=((target-shown)%360+540)%360-180;    // shortest way round
+    const moving=Math.sign(Math.round((target-simulate(c.last,Math.max(0,dt-50)))*100));
+    if(moving)c.travel=moving;
+    if(c.shown===null)c.shown=target;
+    const diff=((target-c.shown)%360+540)%360-180;    // shortest way round
     let step=diff*Math.min(1,(now-prevFrame)/EASE_MS);
     // The board loses a few steps when it slows down, so the model can finish a
     // degree or two ahead of the real stop. Don't wind the hand back for that.
-    if(Math.sign(step)==-travel&&moving!=Math.sign(step)&&Math.abs(diff)<HOLD_DEG)step=0;
-    shown+=step;
-    shown=(shown%360+360)%360;
-    $('hand').setAttribute('transform','rotate('+shown.toFixed(2)+')');
+    if(Math.sign(step)==-c.travel&&moving!=Math.sign(step)&&Math.abs(diff)<HOLD_DEG)step=0;
+    c.shown+=step;
+    c.shown=(c.shown%360+360)%360;
+    c.q('.hand').setAttribute('transform','rotate('+c.shown.toFixed(2)+')');
   }
   prevFrame=now;
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
-function show(s){
-  last=Object.assign({t:performance.now()},s);
-  $('angle').textContent=Math.round(s.angle)%360+'°';
-  $('rpm').textContent=s.actual_rpm.toFixed(2);
-  $('state').textContent=s.goto!==null?'moving to '+Math.round(s.goto)%360+'°':s.running?'running':'stopped';
-  $('tgt').setAttribute('visibility',s.goto!==null?'visible':'hidden');
-  if(s.goto!==null)$('tgt').setAttribute('transform','rotate('+s.goto+')');
-  if(!dragging){$('speed').value=s.speed;$('sv').textContent=s.speed;}
-  $('cw').className=s.direction=='cw'?'on':'';
-  $('ccw').className=s.direction=='ccw'?'on':'';
-  $('start').className=s.running?'on':'';
-  $('stop').className=s.running?'':'on';
+// Build the card for one motor. Its commands are sent with the motor name in front.
+function makeCard(name){
+  const el=$('tpl').content.firstElementChild.cloneNode(true);
+  const c={el,last:null,shown:null,travel:0,dragging:false,q:s=>el.querySelector(s)};
+  c.q('.mname').textContent=name;
+  addTicks(c.q('.ticks'));
+  const go=()=>{const v=c.q('.ga').value;if(v!=='')cmd(name,'goto '+v);};
+  c.q('.cw').onclick=()=>cmd(name,'dir cw');
+  c.q('.ccw').onclick=()=>cmd(name,'dir ccw');
+  c.q('.start').onclick=()=>cmd(name,'start');
+  c.q('.stop').onclick=()=>cmd(name,'stop');
+  c.q('.go').onclick=go;
+  c.q('.ga').onkeydown=e=>{if(e.key=='Enter')go();};
+  c.q('.speed').oninput=e=>{c.dragging=true;c.q('.sv').textContent=e.target.value;};
+  c.q('.speed').onchange=e=>{c.dragging=false;cmd(name,'speed '+e.target.value);};
+  $('cards').appendChild(el);
+  cards[name]=c;
+  return c;
+}
+
+function show(status){
+  for(const name in status){
+    const s=status[name],c=cards[name]||makeCard(name);
+    c.last=Object.assign({t:performance.now()},s);
+    c.q('.angle').textContent=Math.round(s.angle)%360+'°';
+    c.q('.rpm').textContent=s.actual_rpm.toFixed(2);
+    c.q('.state').textContent=s.goto!==null?'moving to '+Math.round(s.goto)%360+'°':s.running?'running':'stopped';
+    c.q('.tgt').setAttribute('visibility',s.goto!==null?'visible':'hidden');
+    if(s.goto!==null)c.q('.tgt').setAttribute('transform','rotate('+s.goto+')');
+    if(!c.dragging){c.q('.speed').value=s.speed;c.q('.sv').textContent=s.speed;}
+    c.q('.cw').className=s.direction=='cw'?'on':'';
+    c.q('.ccw').className=s.direction=='ccw'?'on':'';
+    c.q('.start').className=s.running?'on':'';
+    c.q('.stop').className=s.running?'':'on';
+  }
 }
 
 function setConn(up,text){$('conn').textContent=text;$('conn').className=up?'up':'';}
@@ -213,24 +251,30 @@ function connect(){
     rx.add(m,e.data);
     if('reply' in m)$('err').textContent=m.reply&&(m.reply.startsWith('error')||m.reply.startsWith('renamed'))?m.reply:'';
     show(m.status);
+    if(m.limit){
+      const c=cards[m.limit.motor];
+      if(c)c.q('.limitnote').textContent='Limit hit: '+m.limit.switch+' ('+m.limit.limit+')';
+    }
   };
   ws.onclose=()=>{
     $('err').textContent='connection lost - reconnecting';
     setConn(false,'disconnected');
-    last=null;  // freeze the hand rather than extrapolate from stale data
+    for(const name in cards)cards[name].last=null;  // freeze the hands rather than extrapolate from stale data
     setTimeout(connect,retry);retry=Math.min(retry*2,5000);
   };
 }
 
-function cmd(c){
-  if(ws&&ws.readyState==1){ws.send(c);tx.add(c,c);}
+// Send a text command; with a motor name it is addressed to that motor.
+function send(text){
+  if(ws&&ws.readyState==1){ws.send(text);tx.add(text,text);}
   else $('err').textContent='not connected';
 }
-function go(){const v=$('ga').value;if(v!=='')cmd('goto '+v);}
-function rename(){const v=$('nn').value.trim();if(v!=='')cmd('rename '+v);}
+function cmd(motor,text){
+  if(cards[motor])cards[motor].q('.limitnote').textContent='';
+  send(motor+' '+text);
+}
+function rename(){const v=$('nn').value.trim();if(v!=='')send('rename '+v);}
 
-$('speed').oninput=e=>{dragging=true;$('sv').textContent=e.target.value;};
-$('speed').onchange=e=>{dragging=false;cmd('speed '+e.target.value);};
 connect();
 </script>
 </body>

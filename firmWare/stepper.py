@@ -194,6 +194,12 @@ class Stepper:
         self.driver.set_limit(None)
         self._wake.set()
 
+    def halt(self):
+        """Stop at once, with no ramp-down (used by a limit switch)."""
+        self.stop()
+        self._rpm = 0.0
+        self.driver.set_rate(0, 0)
+
     @property
     def moving(self):
         return self._rpm != 0

@@ -1,7 +1,7 @@
-import type { DeviceStatus } from './types/fleet'
+import type { MotorStatus } from './types/fleet'
 
 export type DialMotionState = Pick<
-  DeviceStatus,
+  MotorStatus,
   'angle' | 'running' | 'speed' | 'direction' | 'goto' | 'actual_rpm'
 >
 

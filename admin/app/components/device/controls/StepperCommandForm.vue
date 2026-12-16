@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue'
-import type { StepperCommandBody } from '../../../../shared/commands'
+import type { MotorCommandBody } from '../../../../shared/commands'
 import type { StepperResponse } from '../../../../shared/types/fleet'
 
-const props = defineProps<{ deviceName: string; disabled: boolean; response?: StepperResponse; responseAt?: number }>()
+const props = defineProps<{ motor: string; disabled: boolean; response?: StepperResponse; responseAt?: number }>()
 const emit = defineEmits<{
-  send: [command: StepperCommandBody]
+  send: [command: MotorCommandBody]
   setZero: []
 }>()
 
@@ -21,17 +21,32 @@ const degrees = shallowRef('90')
 const position = shallowRef('0')
 const error = shallowRef('')
 
-const commandPreview = computed(() => {
+// A non-zero degrees value wins (as on the device); otherwise the position is sent.
+const commandPreview = computed<MotorCommandBody>(() => {
   const numeric = identifier.value.trim() !== '' && Number.isFinite(Number(identifier.value))
+  const degreesValue = Number(degrees.value || 0)
   return {
-    device: props.deviceName,
+    cmd: 'move',
     id: id.value.trim(),
     identifier: numeric ? Number(identifier.value) : identifier.value,
     direction: direction.value,
     speed: Number(speed.value),
-    degrees: Number(degrees.value || 0),
-    position: Number(position.value || 0),
+    ...(degreesValue ? { degrees: degreesValue } : { position: Number(position.value || 0) }),
   }
+})
+
+const outcomeText = computed(() => {
+  const r = props.response
+  if (!r) {
+    return ''
+  }
+  if (r.outcome === 'limit') {
+    return `Stopped by ${r.switch ?? 'a limit switch'}${r.limit ? ` (${r.limit} limit)` : ''}`
+  }
+  if (r.outcome === 'rejected') {
+    return `Rejected: ${r.error ?? 'invalid command'}`
+  }
+  return r.outcome === 'interrupted' ? 'Interrupted' : 'Completed'
 })
 
 function submit(): void {
@@ -50,13 +65,12 @@ function submit(): void {
     error.value = ''
     const numeric = identifier.value.trim() !== '' && Number.isFinite(Number(identifier.value))
     emit('send', {
-      device: props.deviceName,
+      cmd: 'move',
       id: id.value.trim(),
       identifier: numeric ? Number(identifier.value) : identifier.value,
       direction: direction.value,
       speed: speedValue,
-      degrees: degreesValue,
-      position: positionValue,
+      ...(degreesValue ? { degrees: degreesValue } : { position: positionValue }),
     })
     id.value = newId()
   }
@@ -77,7 +91,7 @@ function submit(): void {
         <label><span>Speed (RPM)</span><input v-model="speed" type="number" min="0" step="1" :disabled="disabled"></label>
         <label><span>Degrees (non-zero wins)</span><input v-model="degrees" type="number" min="0" step="0.1" :disabled="disabled"></label>
         <label><span>Position (used if degrees is 0)</span><input v-model="position" type="number" min="0" max="360" step="0.1" :disabled="disabled"></label>
-        <button type="submit" :disabled="disabled">Send stepper command</button>
+        <button type="submit" :disabled="disabled">Send move to {{ motor }}</button>
         <small v-if="error" class="form-error">{{ error }}</small>
       </div>
       <div class="stepper-col">
@@ -87,11 +101,14 @@ function submit(): void {
         </div>
         <div class="stepper-json-row">
           <div>
-            <strong>Command</strong>
+            <strong>Command ({{ motor }})</strong>
             <pre data-testid="stepper-command-json">{{ JSON.stringify(commandPreview, null, 2) }}</pre>
           </div>
           <div>
             <strong>Last response</strong>
+            <p v-if="response" :class="{ 'form-error': response.outcome === 'limit' || response.outcome === 'rejected' }" data-testid="stepper-outcome">
+              {{ outcomeText }}
+            </p>
             <pre v-if="response" data-testid="stepper-response">{{ JSON.stringify(response, null, 2) }}</pre>
             <p v-else class="muted">No response yet.</p>
             <small v-if="response && responseAt" class="muted">{{ new Date(responseAt).toLocaleTimeString() }}</small>
@@ -100,7 +117,7 @@ function submit(): void {
       </div>
     </form>
     <div class="control-form">
-      <button type="button" :disabled="disabled" @click="emit('setZero')">Set current position to zero</button>
+      <button type="button" :disabled="disabled" @click="emit('setZero')">Set {{ motor }} current position to zero</button>
     </div>
   </div>
 </template>

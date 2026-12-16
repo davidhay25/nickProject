@@ -1,5 +1,5 @@
 import { parseFleetMessage } from '../../shared/mqttTopics'
-import type { BrokerConnection, FleetDevice, FleetEvent } from '../../shared/types/fleet'
+import type { BrokerConnection, FleetDevice, FleetEvent, StepperState } from '../../shared/types/fleet'
 
 export interface FeedEntry {
   time: string
@@ -15,6 +15,14 @@ export interface FleetState {
   removeDevice(id: string, ignoreForMs?: number): void
   receiveMqttMessage(topic: string, payload: string, prefix: string): void
   recordTx(id: string, topic: string, payload: string): void
+}
+
+function copyDevice(device: FleetDevice): FleetDevice {
+  return {
+    ...device,
+    ...(device.status ? { status: { ...device.status, steppers: { ...device.status.steppers } } } : {}),
+    steppers: Object.fromEntries(Object.entries(device.steppers).map(([name, state]) => [name, { ...state }])),
+  }
 }
 
 export function createFleetState(feedMax = 100, now: () => number = Date.now): FleetState {
@@ -64,10 +72,7 @@ export function createFleetState(feedMax = 100, now: () => number = Date.now): F
       return {
         type: 'snapshot',
         connection,
-        devices: [...devices.values()].filter(device => device.status).map(device => ({
-          ...device,
-          ...(device.status ? { status: { ...device.status } } : {}),
-        })),
+        devices: [...devices.values()].filter(device => device.status).map(copyDevice),
       }
     },
     getFeed(kind, id) {
@@ -108,15 +113,32 @@ export function createFleetState(feedMax = 100, now: () => number = Date.now): F
       const timestamp = now()
       const previous = devices.get(message.deviceId)
       const device: FleetDevice = {
-        ...(previous ?? { id: message.deviceId, online: null, lastSeen: timestamp }),
+        ...(previous ?? { id: message.deviceId, steppers: {}, online: null, lastSeen: timestamp }),
         lastSeen: timestamp,
       }
 
+      // Each motor keeps its own state; replace the record instead of mutating it.
+      const setMotor = (name: string, state: StepperState): void => {
+        device.steppers = { ...device.steppers, [name]: state }
+      }
+      const motorOrDefault = (name: string): StepperState => (
+        device.steppers[name] ?? { running: false, speed: 0, direction: 'cw', goto: null, angle: 0 }
+      )
+
       if (message.kind === 'status') {
         device.status = message.status
-        device.angle = message.status.angle
         device.statusAt = timestamp
-        device.angleAt = timestamp
+        // The status lists the device's motors: keep the response of the ones still present.
+        const steppers: Record<string, StepperState> = {}
+        for (const [name, motor] of Object.entries(message.status.steppers)) {
+          const known = device.steppers[name]
+          steppers[name] = {
+            ...motor,
+            ...(known?.response ? { response: known.response, responseAt: known.responseAt } : {}),
+            angleAt: timestamp,
+          }
+        }
+        device.steppers = steppers
       } else if (message.kind === 'environment') {
         if (message.environment) {
           device.environment = message.environment
@@ -127,21 +149,19 @@ export function createFleetState(feedMax = 100, now: () => number = Date.now): F
         }
       } else if (message.kind === 'note') {
         device.note = message.note
-      } else if (message.kind === 'stepperResponse') {
-        device.stepperResponse = message.response
-        device.stepperResponseAt = timestamp
+      } else if (message.kind === 'response') {
+        setMotor(message.motorId, { ...motorOrDefault(message.motorId), response: message.response, responseAt: timestamp })
       } else if (message.kind === 'event') {
         // Events only appear in the message feed; they do not change device state.
       } else if (message.kind === 'angle') {
-        device.angle = message.angle
-        device.angleAt = timestamp
+        setMotor(message.motorId, { ...motorOrDefault(message.motorId), angle: message.angle, angleAt: timestamp })
       } else {
         device.online = message.online
       }
 
       devices.set(message.deviceId, device)
       if (device.status) {
-        emit({ type: 'device', device: { ...device } })
+        emit({ type: 'device', device: copyDevice(device) })
       }
       pushFeed('rx', message.deviceId, {
         time: new Date(timestamp).toISOString(),

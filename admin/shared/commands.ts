@@ -1,32 +1,125 @@
 export type DeviceCommand =
-  | { cmd: 'speed'; value: number }
-  | { cmd: 'direction'; value: 'cw' | 'ccw' }
-  | { cmd: 'start' }
-  | { cmd: 'stop' }
-  | { cmd: 'reverse' }
-  | { cmd: 'goto'; value: number }
+  | { cmd: 'motor'; motor: string; value: MotorCommandBody }
   | { cmd: 'rename'; value: string }
   | { cmd: 'features'; value: Record<string, boolean> }
   | { cmd: 'getnote' }
   | { cmd: 'interval'; value: number }
   | { cmd: 'setnote'; value: string }
-  | { cmd: 'setZero' }
-  | { cmd: 'stepperCommand'; value: StepperCommandBody }
 
-export interface StepperCommandBody {
-  device: string
-  id: string
-  identifier: string | number
-  direction: 'cw' | 'ccw'
-  speed: number
-  degrees: number
-  position: number
+export type MotorCmd = 'run' | 'set' | 'stop' | 'reverse' | 'move' | 'goto' | 'setZero'
+
+/** Body of one motor command: the JSON published to `<base>/<motor>/command`. */
+export interface MotorCommandBody {
+  cmd: MotorCmd
+  speed?: number
+  direction?: 'cw' | 'ccw'
+  degrees?: number
+  position?: number
+  /** Optional: a command with an id gets a reply on `<base>/<motor>/response`. */
+  id?: string
+  identifier?: string | number
 }
 
 type CommandPayload = Record<string, unknown>
 
 function hasKeys(command: CommandPayload, keys: string[]): boolean {
   return Object.keys(command).length === keys.length && keys.every(key => key in command)
+}
+
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+export function isValidMotorName(name: unknown): name is string {
+  return typeof name === 'string' && name.length > 0 && name.length <= 32 && !/[/+#\s]/.test(name)
+}
+
+function validateMotorBody(value: unknown, maxRpm: number): MotorCommandBody | string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return 'Motor command must be an object'
+  }
+
+  const v = value as CommandPayload
+  const allowed: Record<string, string[]> = {
+    run: ['speed', 'direction'],
+    set: ['speed', 'direction'],
+    stop: [],
+    reverse: [],
+    setZero: [],
+    goto: ['position'],
+    move: ['direction', 'speed', 'degrees', 'position'],
+  }
+  const cmd = v.cmd as string
+  if (typeof cmd !== 'string' || !(cmd in allowed)) {
+    return 'Unknown motor command'
+  }
+  const fields = [...allowed[cmd]!, 'cmd', 'id', 'identifier']
+  if (Object.keys(v).some(key => !fields.includes(key))) {
+    return 'Command has unexpected fields'
+  }
+
+  const body: MotorCommandBody = { cmd: cmd as MotorCmd }
+  if ('id' in v) {
+    if (typeof v.id !== 'string' || !v.id.trim() || v.id.length > 64) {
+      return 'Id must be a non-empty string'
+    }
+    body.id = v.id
+  }
+  if ('identifier' in v) {
+    if (typeof v.identifier !== 'string' && typeof v.identifier !== 'number') {
+      return 'Identifier must be a string or number'
+    }
+    body.identifier = v.identifier
+  }
+
+  if ('speed' in v) {
+    if (!isFiniteNumber(v.speed)) {
+      return 'Speed must be a finite number'
+    }
+    if (v.speed < 0 || v.speed > maxRpm) {
+      return `Speed must be between 0 and ${maxRpm} RPM`
+    }
+    body.speed = v.speed
+  }
+  if ('direction' in v) {
+    if (v.direction !== 'cw' && v.direction !== 'ccw') {
+      return 'Direction must be cw or ccw'
+    }
+    body.direction = v.direction
+  }
+  if ('degrees' in v) {
+    if (!isFiniteNumber(v.degrees) || v.degrees < 0) {
+      return 'Degrees must be a number >= 0'
+    }
+    body.degrees = v.degrees
+  }
+  if ('position' in v) {
+    if (!isFiniteNumber(v.position)) {
+      return 'Position must be a finite number'
+    }
+    // goto uses the 0..359.9 dial range; move measures 0..360 in its direction.
+    const maxPosition = cmd === 'goto' ? 359.9 : 360
+    if (v.position < 0 || v.position > maxPosition) {
+      return cmd === 'goto'
+        ? 'Angle must be between 0 and 359.9 degrees'
+        : 'Position must be between 0 and 360'
+    }
+    body.position = v.position
+  }
+
+  if (cmd === 'goto' && body.position === undefined) {
+    return 'Angle must be a finite number'
+  }
+  if (cmd === 'move') {
+    if (body.direction === undefined) {
+      return 'Direction must be cw or ccw'
+    }
+    if (body.speed === undefined) {
+      return `Speed must be between 0 and ${maxRpm} RPM`
+    }
+    if (!body.degrees && body.position === undefined) {
+      return 'Move needs degrees or position'
+    }
+  }
+  return body
 }
 
 export function validateCommand(value: unknown, maxRpm: number): DeviceCommand | string {
@@ -36,64 +129,18 @@ export function validateCommand(value: unknown, maxRpm: number): DeviceCommand |
 
   const command = value as CommandPayload
   switch (command.cmd) {
-    case 'speed':
-      if (!hasKeys(command, ['cmd', 'value']) || typeof command.value !== 'number' || !Number.isFinite(command.value)) {
-        return 'Speed must be a finite number'
+    case 'motor': {
+      if (!hasKeys(command, ['cmd', 'motor', 'value'])) {
+        return 'Motor command needs a motor and a value'
       }
-      if (command.value < 0 || command.value > maxRpm) {
-        return `Speed must be between 0 and ${maxRpm} RPM`
+      if (!isValidMotorName(command.motor)) {
+        return 'Motor name must be a short name without /, +, # or whitespace'
       }
-      return { cmd: 'speed', value: command.value }
-    case 'direction':
-      if (!hasKeys(command, ['cmd', 'value']) || (command.value !== 'cw' && command.value !== 'ccw')) {
-        return 'Direction must be cw or ccw'
-      }
-      return { cmd: 'direction', value: command.value }
-    case 'start':
-    case 'stop':
-    case 'reverse':
-    case 'getnote':
-    case 'setZero':
-      return hasKeys(command, ['cmd']) ? { cmd: command.cmd } : 'Command has unexpected fields'
-    case 'stepperCommand': {
-      const v = command.value as Record<string, unknown> | null
-      if (!hasKeys(command, ['cmd', 'value']) || !v || typeof v !== 'object' || Array.isArray(v)) {
-        return 'Stepper command must be an object'
-      }
-      if (typeof v.device !== 'string' || !v.device.trim()) {
-        return 'Device name must be a non-empty string'
-      }
-      if (typeof v.id !== 'string' || !v.id.trim() || v.id.length > 64) {
-        return 'Id must be a non-empty string'
-      }
-      if (typeof v.identifier !== 'string' && typeof v.identifier !== 'number') {
-        return 'Identifier must be a string or number'
-      }
-      if (v.direction !== 'cw' && v.direction !== 'ccw') {
-        return 'Direction must be cw or ccw'
-      }
-      if (typeof v.speed !== 'number' || !Number.isFinite(v.speed) || v.speed < 0 || v.speed > maxRpm) {
-        return `Speed must be between 0 and ${maxRpm} RPM`
-      }
-      if (typeof v.degrees !== 'number' || !Number.isFinite(v.degrees) || v.degrees < 0) {
-        return 'Degrees must be a number >= 0'
-      }
-      if (typeof v.position !== 'number' || !Number.isFinite(v.position) || v.position < 0 || v.position > 360) {
-        return 'Position must be between 0 and 360'
-      }
-      return {
-        cmd: 'stepperCommand',
-        value: { device: v.device, id: v.id, identifier: v.identifier, direction: v.direction, speed: v.speed, degrees: v.degrees, position: v.position },
-      }
+      const body = validateMotorBody(command.value, maxRpm)
+      return typeof body === 'string' ? body : { cmd: 'motor', motor: command.motor, value: body }
     }
-    case 'goto':
-      if (!hasKeys(command, ['cmd', 'value']) || typeof command.value !== 'number' || !Number.isFinite(command.value)) {
-        return 'Angle must be a finite number'
-      }
-      if (command.value < 0 || command.value > 359.9) {
-        return 'Angle must be between 0 and 359.9 degrees'
-      }
-      return { cmd: 'goto', value: command.value }
+    case 'getnote':
+      return hasKeys(command, ['cmd']) ? { cmd: 'getnote' } : 'Command has unexpected fields'
     case 'rename':
       if (!hasKeys(command, ['cmd', 'value']) || typeof command.value !== 'string') {
         return 'Device name must be a string'
@@ -148,21 +195,14 @@ export function commandToPublish(
 ): { topic: string; payload: string } {
   const base = `${prefix.split('/').filter(Boolean).join('/') || 'node'}/${id}`
   switch (command.cmd) {
-    case 'speed':
-    case 'direction':
-    case 'goto':
+    case 'motor':
+      return { topic: `${base}/${command.motor}/command`, payload: JSON.stringify(command.value) }
     case 'rename':
     case 'interval':
     case 'setnote':
       return { topic: `${base}/${command.cmd}`, payload: String(command.value) }
     case 'features':
       return { topic: `${base}/features`, payload: JSON.stringify(command.value) }
-    case 'stepperCommand':
-      return { topic: `${base}/stepperCommand`, payload: JSON.stringify(command.value) }
-    case 'setZero':
-    case 'start':
-    case 'stop':
-    case 'reverse':
     case 'getnote':
       return { topic: `${base}/${command.cmd}`, payload: '' }
   }

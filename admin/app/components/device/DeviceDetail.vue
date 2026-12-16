@@ -3,35 +3,29 @@ import { computed, ref, toRef, watch } from 'vue'
 import type { DeviceCommand } from '../../../shared/commands'
 import { seriesColor } from '../../../shared/chartPalette'
 import { useDeviceCommands } from '../../composables/useDeviceCommands'
-import { useDialModel } from '../../composables/useDialModel'
 import { useFeedDownload } from '../../composables/useFeedDownload'
 import { useNodeEnvironmentHistory } from '../../composables/useEnvironmentHistory'
 import { useFeedsStore } from '../../stores/feeds'
 import { useFleetStore } from '../../stores/fleet'
-import { useSettingsStore } from '../../stores/settings'
 
 const props = defineProps<{ id: string }>()
 const id = toRef(props, 'id')
 const fleetStore = useFleetStore()
 const feedsStore = useFeedsStore()
-const settingsStore = useSettingsStore()
 const device = fleetStore.byId(id)
 const status = computed(() => device.value?.status)
-const { shownAngle, rpm } = useDialModel(device)
 const commands = useDeviceCommands(id)
 const { download } = useFeedDownload()
 
-const state = computed(() => {
-  if (!status.value) {
-    return '-'
-  }
-  if (status.value.goto !== null) {
-    return `moving to ${Math.round(status.value.goto) % 360}°`
-  }
-  return status.value.running ? 'running' : 'stopped'
-})
-const angle = computed(() => device.value?.angle ?? status.value?.angle ?? null)
-const selectedTab = ref<'control' | 'stepper' | 'command' | 'environment' | 'messages' | null>(null)
+// Motors of this device, in the order it reports them; one is selected for control.
+const motors = computed(() => Object.keys(device.value?.steppers ?? {}))
+const chosenMotor = ref<string | null>(null)
+const selectedMotor = computed(() => (
+  chosenMotor.value && motors.value.includes(chosenMotor.value) ? chosenMotor.value : motors.value[0] ?? ''
+))
+const selectedStepper = computed(() => device.value?.steppers[selectedMotor.value])
+watch(id, () => { chosenMotor.value = null })
+const selectedTab = ref<'control' | 'stepper' | 'environment' | 'messages' | null>(null)
 const envSupported = computed(() => status.value?.supported?.includes('environment') ?? false)
 const tab = computed({
   get: () => selectedTab.value ?? (envSupported.value ? 'environment' : 'control'),
@@ -55,7 +49,6 @@ const stepperEnabled = computed(() => status.value?.features?.stepper !== false)
 const tabs = computed(() => [
   ...(envSupported.value ? [{ key: 'environment' as const, label: 'Environment' }] : []),
   ...(stepperEnabled.value ? [{ key: 'stepper' as const, label: 'Stepper' }] : []),
-  ...(stepperEnabled.value ? [{ key: 'command' as const, label: 'Command' }] : []),
   { key: 'control' as const, label: 'Configuration' },
   { key: 'messages' as const, label: 'Messages' },
 ])
@@ -68,7 +61,20 @@ const txEntries = computed(() => feedsStore.tx[props.id] ?? [])
 const rxPaused = computed(() => feedsStore.paused[props.id]?.rx ?? false)
 const txPaused = computed(() => feedsStore.paused[props.id]?.tx ?? false)
 
+let commandSeq = 0
+
+// Every motor message uses the full command structure: cmd + id + identifier, so the device replies to it.
 function send(command: DeviceCommand): void {
+  if (command.cmd === 'motor') {
+    commandSeq += 1
+    const value = {
+      ...command.value,
+      id: command.value.id ?? Math.random().toString(36).slice(2, 10),
+      identifier: command.value.identifier ?? commandSeq,
+    }
+    void commands.send({ ...command, value })
+    return
+  }
   void commands.send(command)
 }
 
@@ -112,7 +118,7 @@ function downloadFeed(kind: 'rx' | 'tx'): void {
 <template>
   <DeviceNotFound v-if="!device || !status" :id="props.id" />
   <section v-else class="device-detail">
-    <DeviceHeader :status="status" :online="device.online" />
+    <DeviceHeader :status="status" :online="device.online" :steppers="device.steppers" />
 
     <div class="device-tabs" role="tablist">
       <button
@@ -142,38 +148,38 @@ function downloadFeed(kind: 'rx' | 'tx'): void {
       />
     </template>
 
-    <div v-if="tab === 'stepper' && stepperEnabled" class="device-overview">
-      <div class="device-readouts">
-        <DeviceAngleDial :angle="shownAngle" :goto="status.goto" />
-        <DeviceStepperStatus :angle="angle" :rpm="rpm" :state="state" />
-      </div>
+    <template v-if="tab === 'stepper' && stepperEnabled">
+      <MotorSelector :motors="motors" :selected="selectedMotor" @select="chosenMotor = $event" />
+      <p v-if="!motors.length" class="muted">This device reports no steppers.</p>
+    </template>
 
-      <div class="device-controls">
-        <SpeedSlider :speed="status.speed" :max="settingsStore.maxRpm" :disabled="commandDisabled" @commit="send({ cmd: 'speed', value: $event })" />
-        <DirectionToggle :direction="status.direction" :disabled="commandDisabled" @change="send({ cmd: 'direction', value: $event })" />
-        <RunToggle :running="status.running" :disabled="commandDisabled" @change="send({ cmd: $event })" />
-        <GotoForm :disabled="commandDisabled" @submit="send({ cmd: 'goto', value: $event })" />
-        <DeviceErrorLine :message="errorMessage" />
-      </div>
-    </div>
+    <DeviceMotorPanel
+      v-if="tab === 'stepper' && stepperEnabled && selectedStepper"
+      :key="`${props.id}/${selectedMotor}`"
+      :device="device"
+      :motor="selectedMotor"
+      :disabled="commandDisabled"
+      :error-message="errorMessage"
+      @send="send"
+    />
 
-    <div v-if="tab === 'command' && stepperEnabled">
+    <div v-if="tab === 'stepper' && stepperEnabled && selectedStepper">
       <div class="device-controls">
         <StepperCommandForm
-          :device-name="status?.name ?? props.id"
+          :key="`${props.id}/${selectedMotor}`"
+          :motor="selectedMotor"
           :disabled="commandDisabled"
-          :response="device.stepperResponse"
-          :response-at="device.stepperResponseAt"
-          @send="send({ cmd: 'stepperCommand', value: $event })"
-          @set-zero="send({ cmd: 'setZero' })"
+          :response="selectedStepper.response"
+          :response-at="selectedStepper.responseAt"
+          @send="send({ cmd: 'motor', motor: selectedMotor, value: $event })"
+          @set-zero="send({ cmd: 'motor', motor: selectedMotor, value: { cmd: 'setZero' } })"
         />
-        <DeviceErrorLine :message="errorMessage" />
       </div>
     </div>
 
     <div v-if="tab === 'control'" class="device-overview">
       <div class="device-readouts">
-        <DeviceStatusTable :show-motor="false" :angle="angle" :rpm="rpm" :state="state" :mem-free="status.mem_free ?? null" :mem-total="status.mem_total ?? null" :mem-free-raw="status.mem_free_raw ?? null" :flash-free="status.flash_free ?? null" :flash-total="status.flash_total ?? null" />
+        <DeviceStatusTable :show-motor="false" :angle="null" :rpm="null" state="-" :mem-free="status.mem_free ?? null" :mem-total="status.mem_total ?? null" :mem-free-raw="status.mem_free_raw ?? null" :flash-free="status.flash_free ?? null" :flash-total="status.flash_total ?? null" />
       </div>
 
       <div class="device-controls">

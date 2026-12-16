@@ -28,31 +28,36 @@ else:
     print("web: disabled on %s" % config.BOARD)
 
 
-async def main(motor):
-    # motor is None when the stepper feature is disabled on this device.
-    if motor:
+async def main(motors):
+    # motors is {name: Stepper}, empty when the stepper feature is disabled on this device.
+    for name, motor in motors.items():
         asyncio.create_task(motor.run())
-        asyncio.create_task(angle_reporter(motor))
+        asyncio.create_task(angle_reporter(name, motor))
     if config.ENV_ENABLED:
         from sensors import environment_task
         asyncio.create_task(environment_task())
     if config.GPIO_PINS:
         from gpio_inputs import gpio_task
-        asyncio.create_task(gpio_task(motor))
+        asyncio.create_task(gpio_task(motors))
     # mqtt_as manages Wi-Fi and reconnects the broker connection.
-    asyncio.create_task(mqtt_bridge(motor))
-    if config.WEB_ENABLED and motor:
-        asyncio.create_task(web_server(motor))
-    await serial_console(motor)
+    asyncio.create_task(mqtt_bridge(motors))
+    if config.WEB_ENABLED and motors:
+        asyncio.create_task(web_server(motors))
+    await serial_console(motors)
 
 
-def build_motor():
+def build_motors():
+    # One Stepper per config.STEPPERS entry, in order: {name: Stepper}.
+    return {s["name"]: build_motor(s) for s in config.STEPPERS}
+
+
+def build_motor(spec):
     from stepper import ULN2003, Stepper
     if config.STEPPING == "pio":
         from pio_driver import PioULN2003  # imports rp2, so only on RP2 boards
-        driver = PioULN2003(config.PINS, half_step=config.HALF_STEP, sm_id=config.PIO_SM)
+        driver = PioULN2003(spec["pins"], half_step=config.HALF_STEP, sm_id=spec["pio_sm"])
     else:
-        driver = ULN2003(config.PINS, half_step=config.HALF_STEP, timer_id=config.TIMER_ID)
+        driver = ULN2003(spec["pins"], half_step=config.HALF_STEP, timer_id=config.TIMER_ID)
     motor = Stepper(
         driver,
         steps_per_rev=config.STEPS_PER_REV,
@@ -70,11 +75,11 @@ def build_motor():
 
 
 print("features:", config.FEATURES)
-motor = build_motor() if config.STEPPER_ENABLED else None
+motors = build_motors() if config.STEPPER_ENABLED else {}
 
 try:
-    asyncio.run(main(motor))
+    asyncio.run(main(motors))
 finally:
-    if motor:
-        motor.close()
+    for _m in motors.values():
+        _m.close()
     asyncio.new_event_loop()

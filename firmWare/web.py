@@ -9,15 +9,19 @@ import struct
 from time import ticks_ms, ticks_diff
 import config
 import device_name
-from commands import handle
+import gpio_inputs
+from commands import handle_line
 
 # Routes (all on config.WEB_PORT):
 #   GET /     control page (served once per page load)
-#   GET /ws   WebSocket: on connect the board sends {"status": {...}}; while the
-#             motor moves it pushes one every PUSH_INTERVAL_S, then a single
-#             {"status": {...}, "event": "stopped"} when it comes to rest, and
-#             nothing while stopped. The page sends console commands as text,
-#             e.g. "speed 8", and gets {"reply": "...", "status": {...}} back.
+#   GET /ws   WebSocket: on connect the board sends {"status": {<motor>: {...}, ...}};
+#             while any motor moves it pushes one every PUSH_INTERVAL_S, then a single
+#             {"status": {...}, "event": "stopped"} when all have come to rest, and
+#             nothing while stopped. The page sends console commands as text with a
+#             motor name prefix, e.g. "m2 speed 8" ("all stop"; no prefix = first
+#             motor), and gets {"reply": "...", "status": {...}} back.
+#             A limit switch stopping a motor is pushed as {"limit": {"motor", "switch",
+#             "limit"}, "status": {...}}.
 #             "rename <name>" renames the device and reboots the board.
 #
 # Why WebSocket rather than HTTP polling: every HTTP request opens and closes a
@@ -72,7 +76,11 @@ async def _rename_later(new):
     await device_name.apply_rename(new)
 
 
-def _parse(c, motor):
+def _status(motors):
+    return {name: m.status() for name, m in motors.items()}
+
+
+def _parse(c, motors):
     """Handle every complete frame in c.rx. Returns False if the client should be dropped."""
     while True:
         buf = c.rx
@@ -112,11 +120,11 @@ def _parse(c, motor):
                 else:
                     reply = "error: invalid name (no empty, '/', '+', '#' or whitespace)"
             else:
-                reply = handle(motor, text)
-            c.tx += _frame(json.dumps({"reply": reply, "status": motor.status()}))
+                reply = handle_line(motors, text)
+            c.tx += _frame(json.dumps({"reply": reply, "status": _status(motors)}))
 
 
-def _service(c, motor):
+def _service(c, motors):
     """One non-blocking read/write pass. Returns False if the client should be dropped."""
     try:
         data = c.sock.recv(512)
@@ -126,7 +134,7 @@ def _service(c, motor):
     except OSError as e:
         if e.errno != errno.EAGAIN:
             return False
-    if not _parse(c, motor):
+    if not _parse(c, motors):
         return False
     if c.tx:
         try:
@@ -138,7 +146,7 @@ def _service(c, motor):
     return len(c.tx) < 4096  # drop a page that has stopped reading
 
 
-async def _ws_service(motor):
+async def _ws_service(motors):
     # One task services every WebSocket with non-blocking calls a few times a
     # second. Leaving the sockets with asyncio instead means its poller checks
     # them continuously (~0.6 ms of lwIP per socket per check), which delays the
@@ -148,27 +156,34 @@ async def _ws_service(motor):
     was_moving = False
     while True:
         await asyncio.sleep_ms(WS_POLL_MS)
-        push = None
+        push = b""
+        # A limit switch halted a motor: tell every page which one and which switch.
+        while gpio_inputs.web_limit_trips:
+            t = gpio_inputs.web_limit_trips.pop(0)
+            if ws_clients:
+                push += _frame(json.dumps({"limit": {"motor": t["motor"], "switch": t["switch"],
+                                                     "limit": t["limit"]},
+                                           "status": _status(motors)}))
         if ticks_diff(ticks_ms(), last_push) >= PUSH_INTERVAL_S * 1000:
             last_push = ticks_ms()
-            # Push while moving, plus one final "stopped" message on coming to
-            # rest; nothing while stopped (commands still get replies).
-            moving = motor.moving
+            # Push while any motor moves, plus one final "stopped" message on all
+            # coming to rest; nothing while stopped (commands still get replies).
+            moving = any(m.moving for m in motors.values())
             if ws_clients and (moving or was_moving):
-                msg = {"status": motor.status()}
+                msg = {"status": _status(motors)}
                 if not moving:
                     msg["event"] = "stopped"
-                push = _frame(json.dumps(msg))
+                push += _frame(json.dumps(msg))
             was_moving = moving
         for c in list(ws_clients):
             if push:
                 c.tx += push
-            if not _service(c, motor):
+            if not _service(c, motors):
                 ws_clients.remove(c)
                 c.sock.close()
 
 
-async def _websocket(stream, conn, key, motor):
+async def _websocket(stream, conn, key, motors):
     """Complete the handshake, then hand the raw socket to _ws_service."""
     if len(ws_clients) >= config.WEB_MAX_CLIENTS:
         stream.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
@@ -180,12 +195,12 @@ async def _websocket(stream, conn, key, motor):
     await stream.drain()
     c = _Client(conn)
     # Current state straight away, so a page opened while stopped isn't blank.
-    c.tx = _frame(json.dumps({"status": motor.status()}))
+    c.tx = _frame(json.dumps({"status": _status(motors)}))
     ws_clients.append(c)
     return True
 
 
-async def _handle(conn, motor):
+async def _handle(conn, motors):
     stream = asyncio.StreamReader(conn)
     keep_open = False
     try:
@@ -204,7 +219,7 @@ async def _handle(conn, motor):
                 key = value.strip()
 
         if path == "/ws" and key:
-            keep_open = await _websocket(stream, conn, key, motor)
+            keep_open = await _websocket(stream, conn, key, motors)
         elif method == "GET" and path == "/":
             body = _page
             stream.write(("HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
@@ -223,7 +238,7 @@ async def _handle(conn, motor):
             await stream.wait_closed()
 
 
-async def web_server(motor):
+async def web_server(motors):
     global _page
     _page = _load_page()
     sta = network.WLAN(network.STA_IF)
@@ -238,7 +253,7 @@ async def web_server(motor):
     srv.listen(4)
     srv.setblocking(False)
     print("web: http://%s:%d/" % (sta.ifconfig()[0], config.WEB_PORT))
-    asyncio.create_task(_ws_service(motor))
+    asyncio.create_task(_ws_service(motors))
 
     while True:
         try:
@@ -247,4 +262,4 @@ async def web_server(motor):
             await asyncio.sleep_ms(ACCEPT_POLL_MS)
             continue
         conn.setblocking(False)
-        asyncio.create_task(_handle(conn, motor))
+        asyncio.create_task(_handle(conn, motors))

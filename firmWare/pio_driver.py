@@ -69,6 +69,8 @@ class PioULN2003:
     def __init__(self, pins, half_step=True, sm_id=0):
         if tuple(pins) != tuple(range(pins[0], pins[0] + 4)):
             raise ValueError("PIO needs IN1..IN4 on consecutive GPIOs, e.g. (10, 11, 12, 13)")
+        if not 0 <= sm_id <= 7:
+            raise ValueError("pio_sm must be 0..7")
         if sm_id % 4 == 3:
             raise ValueError("pio_sm needs the next state machine in the same PIO block (not 3 or 7)")
         seq = HALF_STEP_SEQ if half_step else FULL_STEP_SEQ

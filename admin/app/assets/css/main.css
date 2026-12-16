@@ -363,6 +363,16 @@ button {
   color: #b22;
 }
 
+.limit-note {
+  margin: 0;
+  color: #a22;
+  font-weight: 600;
+}
+
+.motor-selector {
+  margin-bottom: 0.75rem;
+}
+
 .device-not-found {
   max-width: 35rem;
   margin: 3rem auto;

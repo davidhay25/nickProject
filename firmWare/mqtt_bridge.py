@@ -9,14 +9,16 @@ import credentials
 import device_name
 import features
 import notes
-from commands import handle
+from commands import execute
 from stepper import watch_angle
 
-# MQTT topic leaf -> console command it maps to.
-TOPIC_COMMANDS = {
-    "speed": "speed", "direction": "dir", "goto": "goto",
-    "start": "start", "stop": "stop", "reverse": "reverse",
-}
+# Per motor name: a token that a newer command bumps (so a waiting move/goto knows it was
+# superseded) and the last accepted motion command (run, move, goto), which a limit trip
+# answers for. The active command is dropped once a response has been sent for it.
+_tokens = {}
+_active = {}
+# Commands that take over the motor and so interrupt a waiting move/goto.
+_SUPERSEDING = ("run", "move", "goto", "stop", "setZero")
 
 
 def _ip():
@@ -41,12 +43,12 @@ def _make_client():
     return client
 
 
-async def _subscribe_on_up(client):
+async def _subscribe_on_up(client, motors):
     # Runs on the first connect and after every reconnect.
     while True:
         await client.up.wait()
         client.up.clear()
-        leaves = (list(TOPIC_COMMANDS) + ["setZero", "stepperCommand"] if config.STEPPER_ENABLED else []) + ["rename", "features", "getnote", "setnote"]
+        leaves = ["%s/command" % name for name in motors] + ["rename", "features", "getnote", "setnote"]
         if config.ENV_ENABLED:
             leaves.append("interval")
         for leaf in leaves:
@@ -56,7 +58,7 @@ async def _subscribe_on_up(client):
             config.DEVICE_NAME, _ip(), config.MQTT_BASE_TOPIC, ",".join(leaves)))
 
 
-async def _handle_messages(client, motor):
+async def _handle_messages(client, motors):
     prefix = config.MQTT_BASE_TOPIC + "/"
     async for topic, msg, retained in client.queue:
         topic = topic.decode()
@@ -103,73 +105,97 @@ async def _handle_messages(client, motor):
             if client.isconnected():
                 await client.publish(config.MQTT_BASE_TOPIC + "/note", notes.load(), retain=False, qos=0)
             continue
-        if leaf == "setZero":
-            if motor and not retained:
-                motor.set_zero()
-                print("mqtt setZero -> angle %.1f" % motor.angle)
-            continue
-        if leaf == "stepperCommand":
-            if motor and not retained:
-                asyncio.create_task(_run_stepper_command(client, motor, msg))
-            continue
-        cmd = TOPIC_COMMANDS.get(leaf) if motor else None
-        if cmd is None:
-            continue
-        payload = msg.decode().strip()
-        reply = handle(motor, "%s %s" % (cmd, payload))
-        print("mqtt %s=%s -> %s" % (leaf, payload, reply))
+        name, _, sub = leaf.partition("/")
+        if sub == "command" and name in motors:
+            if not retained:  # a retained copy would run again on every boot
+                _handle_command(client, name, motors[name], msg)
 
 
-_cmd_token = [0]
-
-
-def _trips():
+def _trips(name):
     if not config.GPIO_PINS:
         return 0
     import gpio_inputs
-    return gpio_inputs.trips
+    return gpio_inputs.trips.get(name, 0)
 
 
-async def _run_stepper_command(client, motor, msg):
-    # Runs one stepperCommand, then publishes stepperCommandResponse when it completes or is
-    # interrupted (any gpio switch trips, or a stop/newer command supersedes it).
-    try:
-        cmd = json.loads(msg)
-        if cmd.get("device") != config.DEVICE_NAME:
-            print("mqtt stepperCommand for %r ignored (this is %r)" % (cmd.get("device"), config.DEVICE_NAME))
-            return
-        direction = {"cw": 1, "ccw": -1}[str(cmd["direction"]).lower()]
-        speed = float(cmd.get("speed") or 0)
-        degrees = float(cmd.get("degrees") or 0)
-        position = cmd.get("position")
-        if speed < 0 or (not degrees and not position and position != 0):
-            raise ValueError("need degrees or position")
-    except (ValueError, KeyError, TypeError) as e:
-        print("mqtt stepperCommand %r ignored: %s" % (msg, e))
+async def _respond(client, name, motor, body, outcome, **extra):
+    # Publish <base>/<motor>/response: the command's own fields plus outcome and position.
+    if not client.isconnected():
         return
-    # Non-zero degrees wins; otherwise position (absent/0 means 0, the unset default).
-    _cmd_token[0] += 1
-    token = _cmd_token[0]
-    trips = _trips()
-    target = motor.move(speed, direction, degrees or None, None if degrees else (position or 0))
-    interrupted = False
-    while motor._goto is not None:
-        if _trips() != trips or token != _cmd_token[0]:
-            interrupted = True
-            break
+    doc = dict(body)
+    doc["outcome"] = outcome
+    if motor:
+        doc["position"] = round(motor.angle, 1)
+    doc.update(extra)
+    await client.publish("%s/%s/response" % (config.MQTT_BASE_TOPIC, name), json.dumps(doc), retain=False, qos=1)
+
+
+def _handle_command(client, name, motor, msg):
+    # One JSON command for one motor. Replies on <motor>/response only if it carries an id,
+    # so the live speed slider stays silent. A move/goto replies when it finishes.
+    try:
+        body = json.loads(msg)
+        if not isinstance(body, dict):
+            raise ValueError("command must be a JSON object")
+    except ValueError as e:
+        print("mqtt %s/command %r ignored: %s" % (name, msg, e))
+        return
+    cmd = body.get("cmd")
+    has_id = body.get("id") is not None
+    trips = _trips(name)
+    try:
+        waits = execute(motor, body)
+    except (ValueError, TypeError) as e:
+        print("mqtt %s/command %r rejected: %s" % (name, msg, e))
+        if has_id:
+            asyncio.create_task(_respond(client, name, motor, body, "rejected", error=str(e)))
+        return
+    if cmd in _SUPERSEDING:
+        _tokens[name] = _tokens.get(name, 0) + 1
+    token = _tokens.get(name, 0)
+    if cmd in ("run", "move", "goto"):
+        _active[name] = body
+    elif cmd in ("stop", "setZero"):
+        _active.pop(name, None)
+    if waits:
+        asyncio.create_task(_wait_move(client, name, motor, body, token, trips, motor._goto))
+    elif has_id:
+        if _active.get(name) is body:
+            del _active[name]
+        asyncio.create_task(_respond(client, name, motor, body, "completed"))
+
+
+async def _wait_move(client, name, motor, body, token, trips, target):
+    # Waits for a move/goto to finish. Silent if a limit switch tripped (the limit publisher
+    # answers, so there is exactly one response). Replies only if the command had an id.
+    while motor._goto is not None and token == _tokens.get(name, 0) and _trips(name) == trips:
         await asyncio.sleep_ms(20)
-    if interrupted and token == _cmd_token[0]:
-        motor.stop()
-    elif not interrupted and motor.position != target:
-        interrupted = True  # cancelled by stop()
-    cmd["outcome"] = "interrupted" if interrupted else "completed"
-    cmd["position"] = round(motor.angle, 1)
-    if client.isconnected():
-        await client.publish(config.MQTT_BASE_TOPIC + "/stepperCommandResponse", json.dumps(cmd), retain=False, qos=1)
+    if _trips(name) != trips:
+        return
+    if _active.get(name) is body:
+        del _active[name]
+    if body.get("id") is None:
+        return
+    done = token == _tokens.get(name, 0) and motor.position == target
+    await _respond(client, name, motor, body, "completed" if done else "interrupted")
 
 
-async def _publish_angle(client, motor):
-    topic = config.MQTT_BASE_TOPIC + "/angle"
+async def _publish_limits(client, motors):
+    # A limit switch halted a motor (see gpio_inputs): answer for the active command if
+    # there is one, otherwise with a bare limit message. Always published.
+    import gpio_inputs
+    while True:
+        while gpio_inputs.limit_trips:
+            t = gpio_inputs.limit_trips.pop(0)
+            name = t["motor"]
+            body = _active.pop(name, None) or {}
+            await _respond(client, name, motors.get(name), body, "limit",
+                           switch=t["switch"], limit=t["limit"])
+        await asyncio.sleep_ms(50)
+
+
+async def _publish_angle(client, name, motor):
+    topic = "%s/%s/angle" % (config.MQTT_BASE_TOPIC, name)
 
     async def send(angle):
         # Skip while the link is down rather than queue up stale readings.
@@ -191,7 +217,7 @@ async def _publish_environment(client, interval_s=1):
             last_seq = sensors.seq
             data = dict(reading)
             data["name"] = config.DEVICE_NAME
-            await client.publish(topic, json.dumps(data), retain=True, qos=0)
+            await client.publish(topic, json.dumps(data), retain=False, qos=0)
         await asyncio.sleep(interval_s)
 
 
@@ -208,7 +234,7 @@ async def _publish_events(client):
         await asyncio.sleep_ms(50)
 
 
-async def _publish_status(client, motor, interval_s=1):
+async def _publish_status(client, motors, interval_s=1):
     # Publish the settings (from any transport: serial, web or MQTT) when they change.
     # Only compares a few fields locally each second; the network is used only on a change.
     topic = config.MQTT_BASE_TOPIC + "/status"
@@ -222,10 +248,11 @@ async def _publish_status(client, motor, interval_s=1):
             await client.publish(config.MQTT_BASE_TOPIC + "/online", "1", retain=True, qos=0)
             last = None  # also re-publish status, so retained data deleted on the broker comes back
         ticks += 1
-        st = motor.status() if motor else None
+        sts = {name: m.status() for name, m in motors.items()}
         ip = _ip()
-        key = (st["running"], st["speed"], st["direction"], st["goto"], ip) if st else (ip,)
-        key += (config.ENV_SAMPLE_INTERVAL_S,)
+        key = (ip, config.ENV_SAMPLE_INTERVAL_S)
+        for st in sts.values():
+            key += (st["running"], st["speed"], st["direction"], st["goto"])
         if key != last and client.isconnected():
             raw_free = gc.mem_free()  # before collecting: includes garbage
             gc.collect()
@@ -244,32 +271,36 @@ async def _publish_status(client, motor, interval_s=1):
                 doc["events"] = [p["name"] for p in config.GPIO_PINS]
             if config.ENV_ENABLED:
                 doc["env_interval"] = config.ENV_SAMPLE_INTERVAL_S
-            if st:
-                doc.update({
+            if sts:
+                doc["stepper_count"] = len(sts)
+                doc["steppers"] = {name: {
                     "running": st["running"], "speed": st["speed"],
                     "direction": st["direction"], "goto": st["goto"],
-                    "angle": st["angle"], "actual_rpm": st["actual_rpm"]})
+                    "angle": st["angle"], "actual_rpm": st["actual_rpm"]}
+                    for name, st in sts.items()}
             await client.publish(topic, json.dumps(doc), retain=True, qos=0)
             last = key
         await asyncio.sleep(interval_s)
 
 
-def _clear_retained_hook(client):
+def _clear_retained_hook(client, motors):
     async def clear():
-        # Empty retained payloads remove the old name's messages from the broker.
+        # Empty retained payloads remove the old name's messages from the broker,
+        # including each motor's angle.
         if client.isconnected():
-            for leaf in ("status", "angle", "environment", "online"):
+            leaves = ["status", "environment", "online"] + ["%s/angle" % name for name in motors]
+            for leaf in leaves:
                 await client.publish("%s/%s" % (config.MQTT_BASE_TOPIC, leaf), "", retain=True, qos=0)
 
     return clear
 
 
-async def mqtt_bridge(motor):
+async def mqtt_bridge(motors):
     client = _make_client()
-    device_name.before_reset.append(_clear_retained_hook(client))
-    features.before_reset.append(_clear_retained_hook(client))
-    asyncio.create_task(_subscribe_on_up(client))
-    asyncio.create_task(_handle_messages(client, motor))
+    device_name.before_reset.append(_clear_retained_hook(client, motors))
+    features.before_reset.append(_clear_retained_hook(client, motors))
+    asyncio.create_task(_subscribe_on_up(client, motors))
+    asyncio.create_task(_handle_messages(client, motors))
     # mqtt_as reconnects by itself once connected; only the first connect needs retrying.
     while True:
         try:
@@ -285,10 +316,12 @@ async def mqtt_bridge(motor):
                 pass
             gc.collect()
             await asyncio.sleep(10)
-    if motor:
-        asyncio.create_task(_publish_angle(client, motor))
+    for name, motor in motors.items():
+        asyncio.create_task(_publish_angle(client, name, motor))
     if config.ENV_ENABLED:
         asyncio.create_task(_publish_environment(client))
     if config.GPIO_PINS:
         asyncio.create_task(_publish_events(client))
-    asyncio.create_task(_publish_status(client, motor))
+        if motors:
+            asyncio.create_task(_publish_limits(client, motors))
+    asyncio.create_task(_publish_status(client, motors))

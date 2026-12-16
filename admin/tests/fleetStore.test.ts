@@ -14,11 +14,11 @@ describe('fleet store', () => {
       type: 'snapshot',
       connection: 'connected',
       devices: [
-        { id: 'z', online: true, lastSeen: 1, status: { name: 'Zulu', ip: '', running: false, speed: 0, direction: 'cw', goto: null, angle: 0 } },
-        { id: 'a', online: false, lastSeen: 1, status: { name: 'Alpha', ip: '', running: false, speed: 0, direction: 'cw', goto: null, angle: 0 } },
+        { id: 'z', online: true, lastSeen: 1, steppers: {}, status: { name: 'Zulu', ip: '', steppers: {} } },
+        { id: 'a', online: false, lastSeen: 1, steppers: {}, status: { name: 'Alpha', ip: '', steppers: {} } },
       ],
     })
-    store.applyEvent({ type: 'device', device: { id: 'm', online: null, lastSeen: 2 } })
+    store.applyEvent({ type: 'device', device: { id: 'm', online: null, lastSeen: 2, steppers: {} } })
 
     expect(store.sortedDevices.map(device => device.id)).toEqual(['a', 'm', 'z'])
     expect(store.connection).toBe('connected')
@@ -28,15 +28,44 @@ describe('fleet store', () => {
   it('forgets device feeds when a device is removed', () => {
     const fleet = useFleetStore()
     const feeds = useFeedsStore()
-    fleet.applyEvent({ type: 'device', device: { id: 'bench-a', online: true, lastSeen: 1 } })
+    fleet.applyEvent({ type: 'device', device: { id: 'bench-a', online: true, lastSeen: 1, steppers: {} } })
     fleet.applyEvent({ type: 'rx', id: 'bench-a', time: 'now', topic: 'node/bench-a/status', payload: '{}' })
-    fleet.applyEvent({ type: 'tx', id: 'bench-a', time: 'now', topic: 'node/bench-a/start', payload: '' })
+    fleet.applyEvent({ type: 'tx', id: 'bench-a', time: 'now', topic: 'node/bench-a/m1/command', payload: '{"cmd":"stop"}' })
 
     fleet.applyEvent({ type: 'removed', id: 'bench-a' })
 
     expect(fleet.devices['bench-a']).toBeUndefined()
     expect(feeds.rx['bench-a']).toBeUndefined()
     expect(feeds.tx['bench-a']).toBeUndefined()
+  })
+
+  it('keeps each motor of a device separately', () => {
+    const store = useFleetStore()
+    const motor = (angle: number) => ({ running: false, speed: 0, direction: 'cw' as const, goto: null, angle })
+    store.applyEvent({
+      type: 'device',
+      device: {
+        id: 'bench-a',
+        online: true,
+        lastSeen: 1,
+        status: { name: 'bench-a', ip: '', steppers: { m1: motor(10), m2: motor(20) } },
+        steppers: { m1: motor(10), m2: motor(20) },
+      },
+    })
+    store.applyEvent({
+      type: 'device',
+      device: {
+        id: 'bench-a',
+        online: true,
+        lastSeen: 2,
+        status: { name: 'bench-a', ip: '', steppers: { m1: motor(10), m2: motor(20) } },
+        steppers: { m1: motor(10), m2: { ...motor(25), response: { outcome: 'limit', switch: 'm2_max', limit: 'max' } } },
+      },
+    })
+
+    const device = store.byId('bench-a').value!
+    expect(device.steppers.m1!.angle).toBe(10)
+    expect(device.steppers.m2).toMatchObject({ angle: 25, response: { outcome: 'limit' } })
   })
 
   it('updates connection details and stream state', () => {
